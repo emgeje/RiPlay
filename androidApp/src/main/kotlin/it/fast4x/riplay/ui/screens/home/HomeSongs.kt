@@ -374,7 +374,7 @@ fun HomeSongs(
 
     if (showMyTopPlaylist && isNetworkConnected) buttonsList += BuiltInPlaylist.Top to String.format(stringResource(R.string.my_playlist_top), maxTopPlaylistItems.number)
 
-    if (BuildConfig.FLAVOR == "full")
+    if (BuildConfig.FLAVOR == "full" && appSettings.musicVaultEnabled)
         buttonsList += BuiltInPlaylist.MusicVault to stringResource(R.string.settings_music_vault_title)
 
     if (showOnDevicePlaylist) buttonsList += BuiltInPlaylist.OnDevice to stringResource(R.string.on_device)
@@ -1059,9 +1059,7 @@ fun HomeSongs(
                                             }
                                         },
                                         onAddToPreferites = {
-                                            if (!isNetworkConnected && isYtSyncEnabled()) {
-                                                SmartMessage(appContext().resources.getString(R.string.no_connection), context = appContext(), type = PopupType.Error)
-                                            } else if (!isYtSyncEnabled()) {
+                                            if (!isYtSyncEnabled()) {
                                                 if (listMediaItems.isNotEmpty()) {
                                                     Database.asyncTransaction {
                                                         listMediaItems.filter { getLikedAt(it.mediaId) in listOf(-1L, null) }.map { Database.like(it.mediaId, System.currentTimeMillis()) }

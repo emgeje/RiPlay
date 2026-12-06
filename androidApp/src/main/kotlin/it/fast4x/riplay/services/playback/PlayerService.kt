@@ -29,13 +29,11 @@ import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
-import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.support.v4.media.MediaDescriptionCompat
 import android.support.v4.media.MediaMetadataCompat
-import android.support.v4.media.session.MediaSessionCompat
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Stable
@@ -85,6 +83,7 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import it.fast4x.androidyoutubeplayer.core.player.PlayerConstants
+import it.fast4x.androidyoutubeplayer.core.player.YouTubePlayerUserAgent
 import it.fast4x.androidyoutubeplayer.core.player.YouTubePlayer
 import it.fast4x.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import it.fast4x.androidyoutubeplayer.core.player.options.IFramePlayerOptions
@@ -144,6 +143,7 @@ import it.fast4x.riplay.utils.appContext
 import it.fast4x.riplay.utils.asMediaItem
 import it.fast4x.riplay.utils.globalContext
 import it.fast4x.riplay.utils.forcePlayFromBeginning
+import it.fast4x.riplay.utils.getWebViewInfo
 import it.fast4x.riplay.utils.isOfficialContent
 import it.fast4x.riplay.utils.isUserGeneratedContent
 import it.fast4x.riplay.utils.PrincipalCache
@@ -158,6 +158,13 @@ import it.fast4x.riplay.extensions.lastfm.sendScrobble
 import it.fast4x.riplay.extensions.listenbrainz.sendListenBrainzNowPlaying
 import it.fast4x.riplay.extensions.listenbrainz.sendListenBrainzScrobble
 import it.fast4x.riplay.services.playback.common.EndOfSongAction
+import it.fast4x.riplay.services.playback.common.STREAM_RECOVERY_BREAKER_MS
+import it.fast4x.riplay.services.playback.common.STREAM_RECOVERY_READY_TIMEOUT_MS
+import it.fast4x.riplay.services.playback.common.NativeUaFallbackState
+import it.fast4x.riplay.services.playback.common.keepStreamBlockedError
+import it.fast4x.riplay.services.playback.common.StreamRecoveryState
+import it.fast4x.riplay.services.playback.common.decideNativeUaFallback
+import it.fast4x.riplay.services.playback.common.decideStreamRecovery
 import it.fast4x.riplay.services.playback.common.evaluateEndOfSongAction
 import it.fast4x.riplay.services.playback.common.evaluateWatchdogTransition
 import it.fast4x.riplay.services.playback.common.shouldDeferOnlineFadeInUntilPlaying
@@ -199,7 +206,7 @@ import it.fast4x.riplay.extensions.musicbrainz.MusicBrainz
 import it.fast4x.riplay.musicvault.MusicVaultEvent
 import it.fast4x.riplay.musicvault.MusicVaultEvents
 import it.fast4x.riplay.musicvault.MusicVaultRepository
-import it.fast4x.riplay.musicvault.MusicVaultState
+import it.fast4x.riplay.enums.MusicVaultState
 import it.fast4x.riplay.services.helpers.AudioDRCHelper
 import it.fast4x.riplay.services.helpers.EqualizerHelper
 import it.fast4x.riplay.services.lyricsoverlay.LyricsOverlayManager
@@ -639,6 +646,18 @@ class PlayerService : MediaLibraryService(),
     // mai raggiunto, mai da una posizione vecchia.
     @Volatile private var maxObservedSecond = 0f
 
+    // Retry budget per traccia per l'errore IFrame 5 dopo l'avvio (vedi OnlineStreamRecoveryPolicy).
+    private var streamRecoveryState = StreamRecoveryState()
+    private var nativeUaFallbackState = NativeUaFallbackState()
+    // Id della traccia per cui la pagina ha segnalato "buffer fermo a ~60 s": la recovery del service non parte
+    // (decideStreamRecovery, stall-suspected): una nuova WebView nello stesso cookie jar resta nella sessione bad.
+    @Volatile private var streamStallSuspectedMediaId: String? = null
+    // true dalla ricreazione della WebView per recovery stream fino al suo onReady (o al timeout): in questa
+    // finestra play/pause/seek dell'utente non vanno alla WebView gia' rilasciata ma aggiornano l'intenzione.
+    @Volatile private var streamRecoveryPending = false
+    @Volatile private var streamRecoveryStartedAtMs = 0L
+    private var streamRecoveryReadyJob: Job? = null
+
     // Stato schermo: gli eventi JS della WebView vengono throttled a schermo spento,
     // quindi il watchdog anti-stallo non può valutare stalli reali in quel contesto.
     @Volatile private var isScreenInteractive = true
@@ -733,6 +752,7 @@ class PlayerService : MediaLibraryService(),
                 Timber.d("PlayerService: Avvio inizializzazione sequenziale sicura di YouTube")
 
                 // Facciamo l'inflate della View
+                applyWebViewUserAgentPolicy()
                 val inflatedView = LayoutInflater.from(this)
                     .inflate(R.layout.youtube_player, null, false) as YouTubePlayerView
 
@@ -1546,6 +1566,198 @@ class PlayerService : MediaLibraryService(),
         currentMediaItemState.value = exoPlayer.currentMediaItem
     }
 
+    /**
+     * UA della WebView dell'IFrame: di default invariato (UA desktop Windows/Chrome 134 forzato dal modulo ayp);
+     * l'UA nativo Android e' un'opzione sperimentale (impostazione). Va letto PRIMA dell'inflate: lo applica il
+     * costruttore della view. Log diagnostico: provider/versione della WebView (nessun cookie/token).
+     */
+    private fun applyWebViewUserAgentPolicy() {
+        // Fallback per-video: un errore embed con l'UA nativo ha riportato questo video all'UA desktop.
+        val mode = if (appSettings.youtubeNativeUserAgent && nativeUaFallbackState.fallbackVideoId == null)
+            YouTubePlayerUserAgent.Mode.NATIVE
+        else YouTubePlayerUserAgent.Mode.FORCED_DESKTOP
+        YouTubePlayerUserAgent.mode = mode
+        logWebViewInfo()
+    }
+
+    /** Log diagnostico: provider/versione della WebView (nessun cookie/token). */
+    private fun logWebViewInfo() {
+        val info = runCatching { getWebViewInfo(this) }.getOrNull()
+        Timber.i(
+            "PlayerService WEBVIEW uaMode=${YouTubePlayerUserAgent.mode} provider=${info?.provider} " +
+                    "version=${info?.version} code=${info?.code} sdk=${Build.VERSION.SDK_INT}"
+        )
+    }
+
+    private fun isNetworkDownRecently(): Boolean =
+        !onlineConnectivityMonitor.isNetworkAvailable ||
+                System.currentTimeMillis() - lastNetworkLostAtMs in 0..TRANSIENT_ERROR_WINDOW_MS
+
+    /** Diagnostica di ogni errore IFrame: codici/tempi/stato, nessun cookie, token o URL. */
+    private fun logOnlinePlayerError(error: PlayerConstants.PlayerError, wasPlaying: Boolean) {
+        val duration = _currentDuration.value
+        val bufferedEnd = _internalBufferedFraction.value * duration
+        Timber.w(
+            "PlayerService STREAM-ERR code=${error.code}($error) id=${currentSong.value?.id} " +
+                    "ct=${_currentSecond.value} maxObserved=$maxObservedSecond dur=$duration " +
+                    "loadedFraction=${_internalBufferedFraction.value} bufferedEnd=$bufferedEnd " +
+                    "wasPlaying=$wasPlaying skipOnError=${appSettings.skipMediaOnError} " +
+                    "recoveryAttempts=${streamRecoveryState.attempts} stallSuspected=${streamStallSuspectedMediaId == currentSong.value?.id} " +
+                    "screenInteractive=$isScreenInteractive foreground=${AppForegroundTracker.isAppInForeground} " +
+                    "networkDownRecently=${isNetworkDownRecently()} uaMode=${YouTubePlayerUserAgent.mode}"
+        )
+    }
+
+    /**
+     * Ripresa limitata dopo un errore stream (IFrame 5) a brano avviato. Ricrea la WebView e riprende da
+     * [recoveryPositionSecond] tramite il percorso gia' esistente (pendingRecoveryLoad* + onReady).
+     * Event-driven: funziona anche a schermo spento o in background (non dipende dal watchdog a 2 s).
+     * Ritorna true se l'errore e' stato assorbito.
+     */
+    private fun tryRecoverOnlineStreamError(
+        error: PlayerConstants.PlayerError,
+        wasPlayingWhenError: Boolean
+    ): Boolean {
+        val song = currentSong.value
+        val now = System.currentTimeMillis()
+        val decision = decideStreamRecovery(
+            state = streamRecoveryState,
+            mediaId = song?.id,
+            isStreamError = error == PlayerConstants.PlayerError.HTML_5_PLAYER,
+            isOnlineYoutubeTrack = song != null && !song.isLocal &&
+                    hybridPlayer.activeEngine == ActiveEngine.YOUTUBE,
+            castDriving = isCastDrivingPlayback(),
+            networkDownRecently = isNetworkDownRecently(),
+            playedSeconds = recoveryPositionSecond(),
+            durationSeconds = _currentDuration.value,
+            stallSuspected = song != null && streamStallSuspectedMediaId == song.id,
+            crossfadeActive = isFading || activeCrossfadeTargetMediaId != null,
+            nowMs = now,
+        )
+        streamRecoveryState = decision.nextState
+        Timber.w("PlayerService STREAM-RECOVERY ${decision.reason} resume=${decision.resumeSecond}s recover=${decision.recover}")
+        if (!decision.recover || song == null) return false
+
+        recreateOnlinePlayerAndResume(song, decision.resumeSecond, wasPlayingWhenError, "stream-error recovery")
+        return true
+    }
+
+    /**
+     * Retry dell'utente dal banner "stream bloccato": azzera budget e breaker della recovery, ricrea la WebView e
+     * riprende dalla posizione raggiunta (mai da 0). Se YouTube blocca di nuovo la sessione il banner ricompare.
+     */
+    fun retryAfterStreamBlocked() {
+        val song = currentSong.value ?: return
+        if (song.isLocal) return
+        Timber.w("PlayerService STREAM-BLOCKED user retry id=${song.id} resume=${recoveryPositionSecond()}")
+        streamRecoveryState = StreamRecoveryState()
+        _playerState.value = _playerState.value.copy(playbackState = PlaybackState.BUFFERING, errorMessage = null)
+        recreateOnlinePlayerAndResume(song, recoveryPositionSecond(), true, "user-retry")
+    }
+
+    /**
+     * Errore embed (101/150/153) con l'UA nativo: il video viene riprovato UNA volta con l'UA desktop storico
+     * (ricreando la WebView). Il fallback vale per quel solo video: al brano successivo si azzera e la prossima
+     * ricreazione della WebView torna all'UA nativo. Vedi NativeUaFallbackPolicy.
+     */
+    private fun tryNativeUaFallback(
+        error: PlayerConstants.PlayerError,
+        wasPlayingWhenError: Boolean
+    ): Boolean {
+        val song = currentSong.value
+        val decision = decideNativeUaFallback(
+            state = nativeUaFallbackState,
+            nativeUaActive = YouTubePlayerUserAgent.mode == YouTubePlayerUserAgent.Mode.NATIVE,
+            isEmbedError = error == PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER ||
+                    error == PlayerConstants.PlayerError.REQUEST_MISSING_HTTP_REFERER,
+            mediaId = song?.id,
+            isOnlineYoutubeTrack = song != null && !song.isLocal &&
+                    hybridPlayer.activeEngine == ActiveEngine.YOUTUBE,
+        )
+        Timber.w("PlayerService UA-FALLBACK ${decision.reason} error=$error switch=${decision.switchToDesktop}")
+        if (!decision.switchToDesktop || song == null) return false
+        nativeUaFallbackState = decision.nextState
+        // La nuova WebView legge la policy UA nel replace (applyWebViewUserAgentPolicy): ora vedra' il fallback.
+        recreateOnlinePlayerAndResume(song, 0f, wasPlayingWhenError, "native-ua fallback")
+        return true
+    }
+
+    /**
+     * Ricrea la WebView e riprende [song] da [resumeSecond] tramite il percorso pendingRecoveryLoad* + onReady.
+     * Condiviso da recovery dell'errore stream e fallback UA.
+     */
+    private fun recreateOnlinePlayerAndResume(
+        song: it.fast4x.riplay.data.models.Song,
+        resumeSecond: Float,
+        wasPlayingWhenError: Boolean,
+        reason: String,
+    ) {
+        val now = System.currentTimeMillis()
+        // Stato del dual-deck/crossfade/preload: appartiene alla WebView che stiamo per distruggere. Senza questo
+        // reset onMediaItemTransition tratterebbe il prossimo brano come "gia' precaricato sul deck standby".
+        overlapCrossfadeJob?.cancel()
+        preloadNextTrackJob?.cancel()
+        fadeInJob?.cancel()
+        activeCrossfadeTargetMediaId = null
+        lastPreloadedYtMediaId = null
+        pendingOnlineFadeIn = false
+
+        // L'intenzione di riproduzione viene preservata: se suonava, onReady fa loadVideo (autoplay);
+        // se era in pausa, cueVideo (il play dell'utente poi funziona su un player vivo). Un pause dell'utente
+        // durante la ricreazione viene riletto in onReady (streamRecoveryStartedAtMs).
+        pendingRecoveryLoadVideoId = song.id
+        pendingRecoveryLoadSecond = resumeSecond
+        resumeDesiredAfterConnectivity = wasPlayingWhenError
+        streamRecoveryPending = true
+        streamRecoveryStartedAtMs = now
+        lastProgressSecond = -1f
+        lastProgressAtMs = now
+        setLoadPending(LoadPhase.PENDING, reason)
+
+        // La nuova WebView deve diventare pronta in tempo, altrimenti il loader resterebbe per sempre.
+        val recoveringId = song.id
+        streamRecoveryReadyJob?.cancel()
+        streamRecoveryReadyJob = serviceScope.launch(Dispatchers.Main) {
+            delay(STREAM_RECOVERY_READY_TIMEOUT_MS.milliseconds)
+            if (!streamRecoveryPending || pendingRecoveryLoadVideoId != recoveringId) return@launch
+            if (currentSong.value?.id != recoveringId) {
+                // L'utente ha cambiato brano durante l'attesa: il load di recovery non serve piu'.
+                pendingRecoveryLoadVideoId = null
+                streamRecoveryPending = false
+                return@launch
+            }
+            giveUpStreamRecovery("ready-timeout (WebView non pronta in ${STREAM_RECOVERY_READY_TIMEOUT_MS}ms)")
+        }
+        recreateOnlinePlayerView()
+    }
+
+    /**
+     * La recovery non e' andata a buon fine (WebView mai pronta): si chiude lo stato di attesa e si applica la
+     * policy storica dell'errore (stop; skip se skipMediaOnError e' attivo). Il breaker di sessione si arma.
+     */
+    private fun giveUpStreamRecovery(reason: String) {
+        Timber.w("PlayerService STREAM-RECOVERY give-up: $reason")
+        streamRecoveryPending = false
+        streamRecoveryReadyJob?.cancel()
+        pendingRecoveryLoadVideoId = null
+        pendingRecoveryLoadSecond = 0f
+        resumeDesiredAfterConnectivity = false
+        streamRecoveryState = streamRecoveryState.copy(
+            breakerUntilMs = System.currentTimeMillis() + STREAM_RECOVERY_BREAKER_MS
+        )
+        hybridPlayer.youtubePlayWhenReady = false
+        hybridPlayer.invalidateYouTubePlayPause()
+        _playerState.value = _playerState.value.copy(playbackState = PlaybackState.ERROR)
+        setLoadPending(LoadPhase.NONE, "stream-recovery give-up")
+        if (!appSettings.skipMediaOnError) return
+        val prev = hybridPlayer.currentMediaItem ?: return
+        handlePlayNext("stream recovery give-up with skip on error enabled")
+        SmartMessage(
+            message = getString(R.string.skip_media_on_error_message, cleanPrefix(prev.mediaMetadata.title.toString())),
+            context = this,
+        )
+    }
+
     fun replaceOnlinePlayerView() {
 //        _internalYouTubePlayer.value?.pause()
 //        _internalYouTubePlayer.value = null
@@ -1562,6 +1774,7 @@ class PlayerService : MediaLibraryService(),
         }
 
         // Ora creiamo la nuova View in uno stato di memoria pulito
+        applyWebViewUserAgentPolicy()
         _internalYouTubePlayerView.value = LayoutInflater.from(this)
             .inflate(R.layout.youtube_player, null, false) as YouTubePlayerView
     }
@@ -2189,7 +2402,7 @@ class PlayerService : MediaLibraryService(),
         val customBitmapLoader = CacheBitmapLoader(BitmapLoader(
             this,
             this@PlayerService.serviceScope,
-            (512 * resources.displayMetrics.density).roundToInt()
+            512
         ))
 
         mediaLibrarySessionCallback = MediaLibraryServiceCallback(binder, this)
@@ -2365,7 +2578,22 @@ class PlayerService : MediaLibraryService(),
                 _currentSecond.value = resumeSecond
                 if (resumeSecond > maxObservedSecond) maxObservedSecond = resumeSecond
 
-                currentSong.value?.id?.let{
+                // Load di recovery in sospeso (errore stream / watchdog L3 / rete): se riguarda il brano corrente
+                // e' il blocco dedicato piu' sotto a caricare/cuare UNA sola volta alla posizione di recovery.
+                // Prima il blocco qui sotto eseguiva un loadVideo (warm resume) e poi il blocco di recovery un
+                // cueVideo: lab c1, load seguito da cue = iframe fermo in CUED. Un pending riferito a un altro
+                // brano (cambio traccia durante la ricreazione) viene scartato, non caricato.
+                val pendingForCurrent = pendingRecoveryLoadVideoId != null &&
+                        pendingRecoveryLoadVideoId == currentSong.value?.id &&
+                        currentSong.value?.isLocal == false
+                if (pendingRecoveryLoadVideoId != null && !pendingForCurrent) {
+                    Timber.w("PlayerService onReady: load di recovery scartato (id=$pendingRecoveryLoadVideoId, corrente=${currentSong.value?.id})")
+                    pendingRecoveryLoadVideoId = null
+                    streamRecoveryPending = false
+                    streamRecoveryReadyJob?.cancel()
+                }
+
+                if (!pendingForCurrent) currentSong.value?.id?.let{
                     // SVEGLIA: durante l'avvio di una sveglia non ripartire in automatico
                     // con la vecchia coda persistente (a freddo, prima che la sveglia
                     // sostituisca la coda, onReady qui farebbe esplodere il brano vecchio).
@@ -2396,14 +2624,32 @@ class PlayerService : MediaLibraryService(),
                 if (pendingRecoveryId != null && currentSong.value?.isLocal == false) {
                     pendingRecoveryLoadVideoId = null
                     val pendingSecond = pendingRecoveryLoadSecond
-                    Timber.i("PlayerService Connettività: onReady esegue il load di recovery id=$pendingRecoveryId second=$pendingSecond resumeDesired=$resumeDesiredAfterConnectivity")
-                    if (resumeDesiredAfterConnectivity) {
+                    // Recovery di errore stream: l'intenzione di pausa dell'utente DURANTE la ricreazione prevale
+                    // su quella catturata al momento dell'errore (pause/play non raggiungevano la WebView vecchia).
+                    val isStreamRecovery = streamRecoveryPending
+                    streamRecoveryPending = false
+                    streamRecoveryReadyJob?.cancel()
+                    val userPausedDuringRecreate = isStreamRecovery && userInitiatedPause &&
+                            userPauseRequestedAtMs >= streamRecoveryStartedAtMs
+                    val playNow = resumeDesiredAfterConnectivity && !userPausedDuringRecreate
+                    if (userPausedDuringRecreate) resumeDesiredAfterConnectivity = false
+                    Timber.i("PlayerService Connettività: onReady esegue il load di recovery id=$pendingRecoveryId second=$pendingSecond resumeDesired=$resumeDesiredAfterConnectivity streamRecovery=$isStreamRecovery userPausedDuringRecreate=$userPausedDuringRecreate")
+                    _currentSecond.value = pendingSecond
+                    if (pendingSecond > maxObservedSecond) maxObservedSecond = pendingSecond
+                    // La pagina ha gia' esaurito il proprio budget in-page: non si impila un secondo giro identico.
+                    if (isStreamRecovery) youTubePlayer.suspendStreamRecoveryFor(pendingRecoveryId)
+                    if (playNow) {
                         youTubePlayer.loadVideo(pendingRecoveryId, pendingSecond)
                         hybridPlayer.youtubePlayWhenReady = true
                         hybridPlayer.invalidateYouTubePlayPause()
                     } else {
                         youTubePlayer.cueVideo(pendingRecoveryId, pendingSecond)
                     }
+                    // La nuova WebView riparte con velocita' e volume di default: si riapplicano quelli impostati
+                    // (velocita', fade multiplier e normalizzazione loudness) e si ripianifica il preload.
+                    applyPlaybackParameters()
+                    hybridPlayer.applyCurrentVolume()
+                    if (isStreamRecovery) schedulePreloadNextTrack(4000L)
                 }
 
                 // ── SVEGLIA: load pendente della sveglia (WebView non era pronta
@@ -2678,7 +2924,9 @@ class PlayerService : MediaLibraryService(),
                     }
                     PlayerConstants.PlayerState.BUFFERING,
                     PlayerConstants.PlayerState.UNSTARTED -> {
-                        setLoadPending(LoadPhase.PENDING, "onStateChange BUFFERING OR UNSTARTED")
+                        // Stream bloccato: l'errore visibile resta, niente spinner di caricamento.
+                        val streamBlockedShown = _playerState.value.let { it.playbackState == PlaybackState.ERROR && it.errorMessage != null }
+                        if (!streamBlockedShown) setLoadPending(LoadPhase.PENDING, "onStateChange BUFFERING OR UNSTARTED")
                     }
                     PlayerConstants.PlayerState.VIDEO_CUED -> {
                         setLoadPending(LoadPhase.NONE, "onStateChange VIDEO_CUED")
@@ -2700,14 +2948,42 @@ class PlayerService : MediaLibraryService(),
                 // prima in BUFFERING (isPlaying=false) e poi emette l'errore.
                 val wasPlayingWhenError = _playerState.value.isPlaying || hybridPlayer.youtubePlayWhenReady
 
+                // Errore di una WebView gia' sostituita (recovery in corso): ignorato, non deve ne' mettere in
+                // pausa il player nuovo ne' avviare skip.
+                if (youTubePlayerView !== _internalYouTubePlayerView.value) {
+                    Timber.w("PlayerService onError: errore $error di una WebView obsoleta ignorato")
+                    return
+                }
+
+                logOnlinePlayerError(error, wasPlayingWhenError)
+
+                // Errore stream (IFrame 5) DOPO che il brano ha suonato: prima di ogni pausa/skip si tenta una
+                // ripresa limitata alla posizione raggiunta, ricreando la WebView. In questo ramo NON si chiama
+                // pause() sull'iframe (la corsa con il RESCUE della pagina che rilancia il load) e il brano non
+                // viene mai marcato non riproducibile. Esaurito il budget, vale la policy storica (pausa/skip).
+                if (tryRecoverOnlineStreamError(error, wasPlayingWhenError)) return
+
+                // Errore embed con UA nativo: un solo retry con l'UA desktop prima della policy "non riproducibile".
+                if (tryNativeUaFallback(error, wasPlayingWhenError)) return
+
                 // Nessun errore può lasciare la sessione "playing"
                 hybridPlayer.youtubePlayWhenReady = false
                 hybridPlayer.invalidateYouTubePlayPause()
 
                 val currentState = _playerState.value
+                // Sessione bloccata da YouTube (errore stream dopo recovery esaurita): errore VISIBILE + Retry in UI,
+                // niente spinner perenne. Gli altri errori mantengono il comportamento storico.
+                val streamBlocked = error == PlayerConstants.PlayerError.HTML_5_PLAYER &&
+                        currentSong.value?.isLocal == false &&
+                        !isNetworkDownRecently()
                 _playerState.value = currentState.copy(
-                    playbackState = PlaybackState.ERROR
+                    playbackState = PlaybackState.ERROR,
+                    errorMessage = if (streamBlocked) getString(R.string.youtube_stream_blocked) else currentState.errorMessage,
                 )
+                if (streamBlocked) {
+                    setLoadPending(LoadPhase.NONE, "stream-blocked")
+                    Timber.w("PlayerService STREAM-BLOCKED visible error shown id=${currentSong.value?.id} pos=${recoveryPositionSecond()}")
+                }
 
                 if (currentSong.value == null || currentSong.value?.isLocal == true) return
 
@@ -2742,8 +3018,7 @@ class PlayerService : MediaLibraryService(),
                 // HTML_5_PLAYER durante (o poco dopo) un'interruzione NON è un problema
                 // del brano: niente skip, niente marcatura "unplayable". Mettiamo in pausa
                 // e lasciamo che la ripresa della rete riavvii il playback.
-                val networkDownRecently = !onlineConnectivityMonitor.isNetworkAvailable ||
-                        System.currentTimeMillis() - lastNetworkLostAtMs in 0..TRANSIENT_ERROR_WINDOW_MS
+                val networkDownRecently = isNetworkDownRecently()
                 if (networkDownRecently && error == PlayerConstants.PlayerError.HTML_5_PLAYER) {
                     Timber.w("PlayerService Connettività: errore $error TRANSITORIO (rete assente o appena rientrata). Pausa + attesa ripresa, nessuno skip")
                     pausedForConnectivity = true
@@ -2886,6 +3161,24 @@ class PlayerService : MediaLibraryService(),
                 _internalBufferedFraction.value = loadedFraction
             }
 
+            override fun onStreamStall(
+                youTubePlayer: YouTubePlayer,
+                videoId: String,
+                currentSecond: Float,
+                bufferedEndSecond: Float
+            ) {
+                if (youTubePlayerView !== _internalYouTubePlayerView.value) return
+                // Solo diagnostica: il buffer e' fermo all'orizzonte (~60 s) mentre la riproduzione avanza, di
+                // solito l'errore 5 arriva ~10 s dopo. Nessuna azione automatica (ricreare la WebView non cambia
+                // l'identita' della sessione YouTube).
+                streamStallSuspectedMediaId = videoId
+                Timber.w(
+                    "PlayerService STREAM-STALL buffer fermo a ${bufferedEndSecond}s con ct=${currentSecond}s id=$videoId " +
+                            "maxObserved=$maxObservedSecond screenInteractive=$isScreenInteractive " +
+                            "foreground=${AppForegroundTracker.isAppInForeground}"
+                )
+            }
+
         }
 
         //This initilize chromecast if available (available only on full build variant)
@@ -2966,8 +3259,18 @@ class PlayerService : MediaLibraryService(),
 
     private fun updatePlayerState(state: PlayerConstants.PlayerState) {
         val currentState = _playerState.value
+        val incoming = when (state) {
+            PlayerConstants.PlayerState.PLAYING -> PlaybackState.PLAYING
+            PlayerConstants.PlayerState.UNSTARTED -> PlaybackState.UNSTARTED
+            PlayerConstants.PlayerState.PAUSED, PlayerConstants.PlayerState.VIDEO_CUED,
+            PlayerConstants.PlayerState.UNKNOWN -> PlaybackState.PAUSED
+            PlayerConstants.PlayerState.ENDED -> PlaybackState.ENDED
+            PlayerConstants.PlayerState.BUFFERING -> PlaybackState.BUFFERING
+        }
+        // "Stream bloccato": il BUFFERING/PAUSED che l'iframe emette dopo il nostro pause non deve cancellare l'errore.
+        if (keepStreamBlockedError(currentState, incoming)) return
         _playerState.value = when (state) {
-            PlayerConstants.PlayerState.PLAYING -> currentState.copy(playbackState = PlaybackState.PLAYING)
+            PlayerConstants.PlayerState.PLAYING -> currentState.copy(playbackState = PlaybackState.PLAYING, errorMessage = null)
             PlayerConstants.PlayerState.UNSTARTED -> currentState.copy(playbackState = PlaybackState.UNSTARTED)
             PlayerConstants.PlayerState.PAUSED,
             PlayerConstants.PlayerState.VIDEO_CUED,
@@ -3436,6 +3739,8 @@ class PlayerService : MediaLibraryService(),
         resumeDesiredAfterConnectivity = false
         clearUserPauseIntent() // anche una vecchia intenzione di pausa non deve sopravvivere al cambio traccia
         resetOnlineRecoveryState("onMediaItemTransition")
+        if (nativeUaFallbackState.fallbackVideoId != null && nativeUaFallbackState.fallbackVideoId != mediaItem.mediaId)
+            nativeUaFallbackState = nativeUaFallbackState.copy(fallbackVideoId = null) // il fallback UA vale per un solo video
 
         // Ferma il fade out se era in corso (es. l'utente ha premuto "Next" a metà brano)
         //stopPlaybackWatchdog()
@@ -3560,6 +3865,8 @@ class PlayerService : MediaLibraryService(),
                 updateExoPauseAtEndOfMediaItems()
                 playFromSecond = 0f // Resettiamo la posizione iniziale perchè passiamo al successivo
                 maxObservedSecond = 0f // FIX: e anche il punto massimo raggiunto del brano precedente
+                streamRecoveryState = streamRecoveryState.forNewTrack() // nuovo brano: budget nuovo, breaker di sessione no
+                streamStallSuspectedMediaId = null
                 if (!firstTimeStarted) {
                     _currentDuration.value = 0f
                     _currentSecond.value = 0f
@@ -4063,13 +4370,18 @@ class PlayerService : MediaLibraryService(),
     // ===================================================================
     private inner class YouTubeControlImpl : YouTubeControl {
 
+        // Durante la ricreazione della WebView per recovery stream _internalYouTubePlayer punta ancora alla WebView
+        // rilasciata: i comandi non vi vanno inviati (l'intenzione resta registrata, vedi onReady).
+        private fun liveYouTubePlayer(): YouTubePlayer? =
+            if (streamRecoveryPending) null else _internalYouTubePlayer.value
+
         override fun play() {
-            _internalYouTubePlayer.value?.play()
+            liveYouTubePlayer()?.play()
         }
 
         override fun pause() {
             markUserPauseRequested()
-            _internalYouTubePlayer.value?.pause()
+            liveYouTubePlayer()?.pause()
         }
 
         override fun seekTo(positionMs: Long) {
@@ -4086,8 +4398,13 @@ class PlayerService : MediaLibraryService(),
             }
             // ATTENZIONE: L'API di YouTube IFrame usa i SECONDI (Float), non i millisecondi!
             val seconds = positionMs.toFloat() / 1000f
-            _internalYouTubePlayer.value?.seekTo(seconds)
+            if (streamRecoveryPending) pendingRecoveryLoadSecond = seconds // il load di recovery parte dal seek
+            liveYouTubePlayer()?.seekTo(seconds)
             _currentSecond.value = seconds
+            // Seek all'indietro: il "punto piu' avanti" non vale piu' per la recovery (altrimenti un recovery dopo
+            // un seek indietro salterebbe in avanti). Un seek in avanti NON lo alza: lo alzano solo i secondi
+            // realmente riprodotti (un seek oltre l'orizzonte bloccato non e' mai atterrato).
+            if (seconds < maxObservedSecond) maxObservedSecond = seconds
             schedulePreloadNextTrack(500L)
         }
 
@@ -4112,7 +4429,7 @@ class PlayerService : MediaLibraryService(),
         override fun setVolume(volume: Float) {
             // ATTENZIONE CRITICA: L'API di YouTube IFrame vuole il volume da 0 a 100!
             // Media3 manda un float da 0.0 a 1.0, quindi moltiplichiamo per 100.
-            _internalYouTubePlayer.value?.setVolume((volume * 100F).toInt().coerceIn(0, 100))
+            liveYouTubePlayer()?.setVolume((volume * 100F).toInt().coerceIn(0, 100))
         }
 
         override fun setPlaybackRate(rate: Float) {
@@ -5450,10 +5767,11 @@ class PlayerService : MediaLibraryService(),
                     ?.getString("musicVaultFileName")
 
                 val uri = when {
-                    isMusicVault && musicVaultFileName != null -> {
-                        if (musicVaultFileName.startsWith("content://")) musicVaultFileName.toUri()
-                        else File(MusicVaultRepository.getOutputDir(), musicVaultFileName).toUri()
-                    }
+                    isMusicVault && musicVaultFileName != null ->
+                        // Risoluzione unica: content:// SAF, path assoluto o nome
+                        // nella cartella Vault (default/handoff).
+                        MusicVaultRepository.resolveMusicVaultUri(musicVaultFileName)
+                            ?: song.mediaId.toUri()
                     // r4 (coda on device): i brani on device (mediaId "local:<id>") prima
                     // ricevevano la pseudo-URI "local:<id>" (scheme inventato): il relay e il
                     // cast la considerano non servibile, la playlist M3U escludeva i brani
@@ -5520,12 +5838,9 @@ class PlayerService : MediaLibraryService(),
                     // Aggiorno il mediaitem in coda ma solo se non è in riproduzione
                     if (itemId == songId && currentSong.value?.mediaId != songId ) {
                         if (fileName.isNotEmpty()) {
-                            // Costruzione URI corretto
-                            val uri = if (fileName.startsWith("content://")) {
-                                fileName.toUri()
-                            } else {
-                                File(MusicVaultRepository.getOutputDir(), fileName).toUri()
-                            }
+                            // Costruzione URI tramite la risoluzione unica del Repository
+                            val uri = MusicVaultRepository.resolveMusicVaultUri(fileName)
+                                ?: songId.toUri()
 
                             // Aggiornamento extras
                             val updatedExtras = mediaItem.mediaMetadata.extras?.apply {
@@ -5633,6 +5948,9 @@ class PlayerService : MediaLibraryService(),
         // del player, cosi' l'Activity puo' richiederlo a ogni (ri)connessione
         // indipendentemente da quale percorso ha avviato la riproduzione.
         fun reconcileState(reason: String) = this@PlayerService.reconcileState(reason)
+
+        /** Retry dal banner "YouTube ha bloccato la riproduzione" (riprende dalla posizione raggiunta). */
+        fun retryAfterStreamBlocked() = this@PlayerService.retryAfterStreamBlocked()
 
         val youtubePlayerBufferedFraction: StateFlow<Float>
             get() = this@PlayerService.internalYoutubeBufferedFraction
@@ -6055,128 +6373,166 @@ class PlayerService : MediaLibraryService(),
         }
     }
 
-    fun handlePlayNextRequestedByUser(source: String) {
-        overlapCrossfadeJob?.cancel()
-        activeCrossfadeTargetMediaId = null
-        // Alziamo SUBITO il semaforo prima di fare qualsiasi controllo.
-        // Questo congela istantaneamente i controlli del Watchdog supremo perenne!
-        isFading = true
-        //hybridPlayer.setFadeVolume(0f)
+    // prevent overlapping user skip fades before touching audio state.
+    private val userSkipPending = java.util.concurrent.atomic.AtomicBoolean(false)
 
-
-        // Se l'app non sta suonando o è in pausa, cambiamo subito senza aspettare i 250ms
-        if (!_playerState.value.isPlaying) {
-            isFading = false // Resettiamo prima di cambiare traccia
-            handlePlayNext(source)
-            return
+    private fun beginUserSkip(source: String, next: Boolean): Boolean {
+        val direction = if (next) "NEXT" else "PREVIOUS"
+        if (!userSkipPending.compareAndSet(false, true)) {
+            Timber.d("PlayerService UserSkip: rejected pending direction=%s source=%s", direction, source)
+            return false
         }
+        val last = if (next) lastPlayNextTime else lastPlayPreviousTime
+        // Preserve the upstream 2 s debounce; apply it before starting a fade.
+        if (System.currentTimeMillis() - last < debounceDelayMs) {
+            userSkipPending.set(false)
+            Timber.d("PlayerService UserSkip: rejected existing debounce direction=%s source=%s", direction, source)
+            return false
+        }
+        Timber.d("PlayerService UserSkip: accepted direction=%s source=%s", direction, source)
+        return true
+    }
 
-        // Avviamo la dissolvenza lampo sul Thread Principale
-        this@PlayerService.serviceScope.launch(Dispatchers.Main) {
-            Timber.d("PlayerService: Svuotamento buffer in corso per $source (volume silenziato)")
+    fun handlePlayNextRequestedByUser(source: String) {
+        if (!beginUserSkip(source, next = true)) return
+        var handedOff = false
+        try {
+            overlapCrossfadeJob?.cancel()
+            activeCrossfadeTargetMediaId = null
+            // Alziamo SUBITO il semaforo prima di fare qualsiasi controllo.
+            // Questo congela istantaneamente i controlli del Watchdog supremo perenne!
+            isFading = true
+            //hybridPlayer.setFadeVolume(0f)
 
-            hybridPlayer.setFadeVolume(0f)
-            //delay(150.milliseconds) // Tempo sufficiente per non far sentire il pop, ma invisibile per l'utente
 
-            val steps = 6
-            val quickFadeDurationMs = 250
-            val stepDelay = quickFadeDurationMs / steps
-
-            Timber.d("PlayerService: Quick Fade-Out UTENTE (Avanti) avviato da $source")
-
-            for (i in 1..steps) {
-                val progress = 1f - (i.toFloat() / steps)
-                hybridPlayer.setFadeVolume(progress * progress)
-                delay(stepDelay.milliseconds)
+            // Se l'app non sta suonando o è in pausa, cambiamo subito senza aspettare i 250ms
+            if (!_playerState.value.isPlaying) {
+                isFading = false // Resettiamo prima di cambiare traccia
+                handlePlayNext(source)
+                return
             }
 
-            // Garantiamo il silenzio assoluto prima dello switch hardware
-            hybridPlayer.setFadeVolume(0f)
+            // Avviamo la dissolvenza lampo sul Thread Principale
+            val userSkipJob = this@PlayerService.serviceScope.launch(Dispatchers.Main) {
+                Timber.d("PlayerService: Svuotamento buffer in corso per $source (volume silenziato)")
 
-            // Mettiamo a false un istante prima di muovere la timeline,
-            // così il brano successivo partirà con la lavagna pulita
-            //isFading = false
+                hybridPlayer.setFadeVolume(0f)
+                //delay(150.milliseconds) // Tempo sufficiente per non far sentire il pop, ma invisibile per l'utente
 
-            // Lanciamo finalmente il cambio canzone reale
-            handlePlayNext(source)
+                val steps = 6
+                val quickFadeDurationMs = 250
+                val stepDelay = quickFadeDurationMs / steps
+
+                Timber.d("PlayerService: Quick Fade-Out UTENTE (Avanti) avviato da $source")
+
+                for (i in 1..steps) {
+                    val progress = 1f - (i.toFloat() / steps)
+                    hybridPlayer.setFadeVolume(progress * progress)
+                    delay(stepDelay.milliseconds)
+                }
+
+                // Garantiamo il silenzio assoluto prima dello switch hardware
+                hybridPlayer.setFadeVolume(0f)
+
+                // Mettiamo a false un istante prima di muovere la timeline,
+                // così il brano successivo partirà con la lavagna pulita
+                //isFading = false
+
+                // Lanciamo finalmente il cambio canzone reale
+                handlePlayNext(source)
+            }
+            handedOff = true
+            userSkipJob.invokeOnCompletion { userSkipPending.set(false) }
+        } finally {
+            // Includes the synchronous (paused) path and exceptions before launch.
+            if (!handedOff) userSkipPending.set(false)
         }
     }
 
     fun handlePlayPreviousRequestedByUser(source: String) {
-        overlapCrossfadeJob?.cancel()
-        activeCrossfadeTargetMediaId = null
-        // Alziamo subito lo scudo protettivo contro il Watchdog perenne
-        isFading = true
+        if (!beginUserSkip(source, next = false)) return
+        var handedOff = false
+        try {
+            overlapCrossfadeJob?.cancel()
+            activeCrossfadeTargetMediaId = null
+            // Alziamo subito lo scudo protettivo contro il Watchdog perenne
+            isFading = true
 
-        if (!_playerState.value.isPlaying) {
-            isFading = false
-            handlePlayPrevious()
-            return
-        }
-
-        // Estraiamo la posizione attuale PRIMA di avviare la coroutine
-        val currentPositionMs = hybridPlayer.currentPosition
-
-        // Leggiamo il tempo di riavvolgimento impostato dall'utente
-        val rewindThreshold = appSettings.rewindThresholdDuration.milliSeconds
-
-        // Dissolvenza lampo simmetrica per il tasto "Indietro"
-        this@PlayerService.serviceScope.launch(Dispatchers.Main) {
-            val steps = 6
-            val quickFadeDurationMs = 250
-            val stepDelay = quickFadeDurationMs / steps
-
-            Timber.d("PlayerService: Quick Fade-Out UTENTE (Indietro) avviato da $source")
-
-            for (i in 1..steps) {
-                val progress = 1f - (i.toFloat() / steps)
-                hybridPlayer.setFadeVolume(progress * progress)
-                delay(stepDelay.milliseconds)
+            if (!_playerState.value.isPlaying) {
+                isFading = false
+                handlePlayPrevious()
+                return
             }
 
-            // Silenzio assoluto garantito sui buffer
-            hybridPlayer.setFadeVolume(0f)
+            // Estraiamo la posizione attuale PRIMA di avviare la coroutine
+            val currentPositionMs = hybridPlayer.currentPosition
 
-            if (currentPositionMs > rewindThreshold) {
-                Timber.d("PlayerService UX: Canzone avviata da >$rewindThreshold Eseguo il riavvolgimento morbido dello stesso brano.")
+            // Leggiamo il tempo di riavvolgimento impostato dall'utente
+            val rewindThreshold = appSettings.rewindThresholdDuration.milliSeconds
 
-                // Diciamo a Media3 di resettare il tempo della canzone corrente
-                hybridPlayer.seekTo(0L)
+            // Dissolvenza lampo simmetrica per il tasto "Indietro"
+            val userSkipJob = this@PlayerService.serviceScope.launch(Dispatchers.Main) {
+                val steps = 6
+                val quickFadeDurationMs = 250
+                val stepDelay = quickFadeDurationMs / steps
 
-                // Resettiamo la timeline storicizzata così il Watchdog perenne sa che il salto a zero è voluto
-                lastWatchdogPosition = -1L
+                Timber.d("PlayerService: Quick Fade-Out UTENTE (Indietro) avviato da $source")
 
-                // Facciamo ripartire la rampa di risalita morbida dell'audio!
-                // Questa funzione al termine della risalita metterà regolarmente 'isFading = false', sbloccando l'app!
-                // Parte solo se fade è abilitato
-                startFadeIn()
-
-                // FIX volume azzerato sul riavvio del brano (playPrevious online):
-                // con crossfade OFF startFadeIn() esce subito senza toccare nulla, quindi
-                // il volume DEVE essere ripristinato ATTRAVERSO HybridPlayer con
-                // setFadeVolume(1.0f), che riallinea fadeMultiplier, rispetta la
-                // normalizzazione (ytLoudnessDb) e vale per entrambi i motori.
-                if (appSettings.crossfadeDuration == CrossfadeDuration.Off) {
-                    // FIX: ripristino via pipeline invece di una forzatura al 100%:
-                    // applyCurrentVolume() applica 1.0 × fattore di normalizzazione del brano
-                    // corrente (in un riavvio dello STESSO brano è già quello giusto), quindi
-                    // nessun picco al riavvio con normalizzazione attiva. Vale anche per
-                    // ExoPlayer, che altrimenti resta a volume 0 dopo il quick-fade.
-                    hybridPlayer.setFadeVolume(1.0f)
-                    isFading = false
-                    Timber.d("PlayerService UX: riavvio brano senza crossfade, volume ripristinato via HybridPlayer (fadeMultiplier=1.0, isFading=false)")
+                for (i in 1..steps) {
+                    val progress = 1f - (i.toFloat() / steps)
+                    hybridPlayer.setFadeVolume(progress * progress)
+                    delay(stepDelay.milliseconds)
                 }
 
-            } else {
-                Timber.d("PlayerService UX: Canzone all'inizio (<$rewindThreshold). Salto regolarmente al BRANO PRECEDENTE.")
+                // Silenzio assoluto garantito sui buffer
+                hybridPlayer.setFadeVolume(0f)
 
-                // In questo caso NON mettiamo isFading = false qui!
-                // Lasciamo lo scudo alzato (true) per proteggere il transitorio di handlePlayPrevious().
-                // Sarà startFadeIn() del brano precedente, quando si sveglierà in PLAYING, a rimetterlo a false!
+                if (currentPositionMs > rewindThreshold) {
+                    Timber.d("PlayerService UX: Canzone avviata da >$rewindThreshold Eseguo il riavvolgimento morbido dello stesso brano.")
 
-                // Torniamo alla traccia precedente reale
-                handlePlayPrevious()
+                    // Diciamo a Media3 di resettare il tempo della canzone corrente
+                    hybridPlayer.seekTo(0L)
+
+                    // Resettiamo la timeline storicizzata così il Watchdog perenne sa che il salto a zero è voluto
+                    lastWatchdogPosition = -1L
+
+                    // Facciamo ripartire la rampa di risalita morbida dell'audio!
+                    // Questa funzione al termine della risalita metterà regolarmente 'isFading = false', sbloccando l'app!
+                    // Parte solo se fade è abilitato
+                    startFadeIn()
+
+                    // FIX volume azzerato sul riavvio del brano (playPrevious online):
+                    // con crossfade OFF startFadeIn() esce subito senza toccare nulla, quindi
+                    // il volume DEVE essere ripristinato ATTRAVERSO HybridPlayer con
+                    // setFadeVolume(1.0f), che riallinea fadeMultiplier, rispetta la
+                    // normalizzazione (ytLoudnessDb) e vale per entrambi i motori.
+                    if (appSettings.crossfadeDuration == CrossfadeDuration.Off) {
+                        // FIX: ripristino via pipeline invece di una forzatura al 100%:
+                        // applyCurrentVolume() applica 1.0 × fattore di normalizzazione del brano
+                        // corrente (in un riavvio dello STESSO brano è già quello giusto), quindi
+                        // nessun picco al riavvio con normalizzazione attiva. Vale anche per
+                        // ExoPlayer, che altrimenti resta a volume 0 dopo il quick-fade.
+                        hybridPlayer.setFadeVolume(1.0f)
+                        isFading = false
+                        Timber.d("PlayerService UX: riavvio brano senza crossfade, volume ripristinato via HybridPlayer (fadeMultiplier=1.0, isFading=false)")
+                    }
+
+                } else {
+                    Timber.d("PlayerService UX: Canzone all'inizio (<$rewindThreshold). Salto regolarmente al BRANO PRECEDENTE.")
+
+                    // In questo caso NON mettiamo isFading = false qui!
+                    // Lasciamo lo scudo alzato (true) per proteggere il transitorio di handlePlayPrevious().
+                    // Sarà startFadeIn() del brano precedente, quando si sveglierà in PLAYING, a rimetterlo a false!
+
+                    // Torniamo alla traccia precedente reale
+                    handlePlayPrevious()
+                }
             }
+            handedOff = true
+            userSkipJob.invokeOnCompletion { userSkipPending.set(false) }
+        } finally {
+            // Includes the synchronous (paused) path and exceptions before launch.
+            if (!handedOff) userSkipPending.set(false)
         }
     }
 

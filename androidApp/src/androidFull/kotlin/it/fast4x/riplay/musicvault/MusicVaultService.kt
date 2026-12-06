@@ -1,131 +1,93 @@
 package it.fast4x.riplay.musicvault
 
 import android.content.Context
-import android.os.Environment
-import androidx.work.Constraints
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkInfo
-import androidx.work.WorkManager
-import androidx.work.workDataOf
 import it.fast4x.riplay.data.Database
 import it.fast4x.riplay.data.models.Song
+import it.fast4x.riplay.enums.MusicVaultState
+import it.fast4x.riplay.enums.PopupType
+import it.fast4x.riplay.ui.components.themed.SmartMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.firstOrNull
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 import timber.log.Timber
-import java.io.File
+import java.util.UUID
 
+/**
+ * Servizio Music Vault - comunicazione con eventuale plugin esterno installato.
+ */
 object MusicVaultService {
 
     fun enqueue(context: Context, song: Song) {
-        val request = OneTimeWorkRequestBuilder<MusicVaultWorker>()
-            .setInputData(workDataOf(
-                "song_id" to song.id,
-                "url"     to "https://youtube.com/watch?v=${song.id}"
-            ))
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .addTag("musicvault_${song.id}")
-            .build()
+        // Tutto dentro una coroutine IO: lo stato QUEUED viene scritto PRIMA
+        // del dispatch (niente race con STARTED/COMPLETED) e la scrittura DB
+        // non blocca il thread dell'interfaccia.
+        CoroutineScope(Dispatchers.IO).launch {
+            // Garantisce che la riga esista (insert IGNORE: non sovrascrive)
+            // così l'update di stato ha sempre un record da aggiornare.
+            Database.insert(song)
+            Database.updateMusicVaultState(song.id, MusicVaultState.QUEUED)
 
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "musicvault_${song.id}",
-            ExistingWorkPolicy.KEEP,
-            request
-        )
+            val requestId = UUID.randomUUID().toString()
+            MusicVaultRequestStore.setPending(song.id, requestId)
+
+            when (val result = VaultPluginClient.dispatchDownload(context, song, requestId)) {
+                is VaultPluginClient.DispatchResult.Sent -> {
+                    Timber.d("MusicVaultService enqueue ${song.id} -> ${result.plugin.packageName}")
+                }
+                is VaultPluginClient.DispatchResult.NoPlugin -> {
+                    Timber.e("MusicVaultService enqueue ${song.id}: ${result.reason}")
+                    MusicVaultRequestStore.clear(song.id)
+                    Database.updateMusicVaultState(song.id, MusicVaultState.NONE)
+                    SmartMessage(
+                        message = result.reason,
+                        type = PopupType.Error,
+                        durationLong = true,
+                        context = context
+                    )
+                }
+                is VaultPluginClient.DispatchResult.Error -> {
+                    Timber.e("MusicVaultService enqueue ${song.id} error: ${result.reason}")
+                    MusicVaultRequestStore.clear(song.id)
+                    Database.updateMusicVaultState(song.id, MusicVaultState.FAILED)
+                    SmartMessage(
+                        message = result.reason,
+                        type = PopupType.Error,
+                        durationLong = true,
+                        context = context
+                    )
+                }
+            }
+        }
     }
 
     fun cancel(context: Context, songId: String) {
-        WorkManager.getInstance(context)
-            .cancelUniqueWork("musicvault_${songId}")
+        // Il plugin rimuove il job dalla coda / ignora l'esito del lavoro in corso
+        VaultPluginClient.dispatchCancel(context, songId)
+        // Gli esiti tardivi di questa richiesta non devono più essere accettati
+        MusicVaultRequestStore.clear(songId)
 
-        // Aspetta che il Worker si fermi completamente prima di pulire
         CoroutineScope(Dispatchers.IO).launch {
-            WorkManager.getInstance(context)
-                .getWorkInfosForUniqueWorkFlow("musicvault_${songId}")
-                .filter { workInfos ->
-                    val state = workInfos.firstOrNull()?.state
-                    state == WorkInfo.State.CANCELLED ||
-                            state == WorkInfo.State.SUCCEEDED ||
-                            state == WorkInfo.State.FAILED
-                }
-                .take(1)  // si prende solo il primo evento terminale
-                .collect {
-                    // Ora il Worker è fermo, si può pulire in sicurezza
-                    val song = Database.song(songId).firstOrNull() ?: return@collect
-                    MusicVaultRepository.deleteFiles(song)
-                    Database.updateMusicVaultState(songId, MusicVaultState.NONE)
-                    Database.updateMusicVaultCompleted(
-                        id                = songId,
-                        fileName          = "",
-                        thumbnailFileName = ""
-                    )
-                    MusicVaultEvents.emit(
-                        MusicVaultEvent.Removed(
-                            songId = songId
-                        )
-                    )
-                }
-        }
-    }
-
-    fun observeState(context: Context, songId: String): Flow<MusicVaultState> {
-        return WorkManager.getInstance(context)
-            .getWorkInfosForUniqueWorkFlow("musicvault_${songId}")
-            .map { workInfos ->
-                val info = workInfos.firstOrNull()
-                when {
-                    info == null -> MusicVaultState.NONE
-                    info.state == WorkInfo.State.RUNNING   -> MusicVaultState.DOWNLOADING
-                    info.state == WorkInfo.State.ENQUEUED  -> MusicVaultState.QUEUED  // usato anche per i retry
-                    info.state == WorkInfo.State.SUCCEEDED -> MusicVaultState.COMPLETED
-                    info.state == WorkInfo.State.FAILED    -> MusicVaultState.FAILED
-                    info.state == WorkInfo.State.CANCELLED -> MusicVaultState.NONE
-                    else -> MusicVaultState.NONE
-                }
-            }
-    }
-
-    fun resolveAudioFile(context: Context, song: Song): File? {
-        val fileName = song.musicVaultFileName ?: return null
-        val file = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
-            fileName
-        )
-        return if (file.exists()) file else null
-    }
-
-    fun resolveThumbnail(context: Context, song: Song): Any? {
-        song.musicVaultThumbnailFileName?.let { fileName ->
-            val file = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_MUSIC),
-                fileName
+            // Pulizia locale immediata: file + stato + evento Removed.
+            // clearMusicVault azzera ANCHE i nomi file: usare
+            // updateMusicVaultCompleted() (default COMPLETED) lascerebbe il
+            // brano "completato" senza file, quindi non riproducibile.
+            val song = Database.song(songId).firstOrNull() ?: return@launch
+            MusicVaultRepository.deleteFiles(song)
+            Database.clearMusicVault(songId)
+            MusicVaultEvents.emit(
+                MusicVaultEvent.Removed(
+                    songId = songId
+                )
             )
-            if (file.exists()) return file
         }
-        return song.thumbnailUrl
     }
 
     fun deleteSong(context: Context, song: Song) {
         CoroutineScope(Dispatchers.IO).launch {
             MusicVaultRepository.deleteFiles(song)
             try {
-                Database.updateMusicVaultCompleted(
-                    state = MusicVaultState.NONE,
-                    id                = song.id,
-                    fileName          = "",
-                    thumbnailFileName = ""
-                )
+                Database.clearMusicVault(song.id)
             } catch (e: Exception) {
               Timber.e("MusicVaultService deleteSong error ${e.message}")
             }

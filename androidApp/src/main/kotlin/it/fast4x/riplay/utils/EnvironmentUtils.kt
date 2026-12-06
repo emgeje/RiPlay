@@ -1,6 +1,5 @@
 package it.fast4x.riplay.utils
 
-import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
 import android.content.ContentUris
 import android.content.Context
@@ -42,11 +41,12 @@ import it.fast4x.riplay.data.models.SongArtistMap
 import it.fast4x.riplay.data.models.SongPlaylistMap
 import it.fast4x.riplay.enums.PopupType
 import it.fast4x.riplay.musicvault.MusicVaultRepository
-import it.fast4x.riplay.musicvault.MusicVaultState
+import it.fast4x.riplay.enums.MusicVaultState
 import it.fast4x.riplay.extensions.lastfm.sendLoveTrack
 import it.fast4x.riplay.extensions.lastfm.sendUnloveTrack
 import it.fast4x.riplay.extensions.listenbrainz.sendListenBrainzLoveTrack
 import it.fast4x.riplay.extensions.listenbrainz.sendListenBrainzUnloveTrack
+import it.fast4x.riplay.extensions.appviewmodel.isNetworkConnected
 import it.fast4x.riplay.ui.components.themed.SmartMessage
 import it.fast4x.riplay.ui.screens.settings.isYtSyncEnabled
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +56,6 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
 import timber.log.Timber
-import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.absoluteValue
 import kotlin.random.Random
@@ -122,14 +121,8 @@ suspend fun Environment.SongItem.toMediaItem(): MediaItem {
     val musicVaultFileName = localSong?.musicVaultFileName
 
     val finalUri = when {
-        musicVaultState == MusicVaultState.COMPLETED -> {
-            val fileName = musicVaultFileName ?: key
-            if (fileName.startsWith("content://")) {
-                fileName.toUri()
-            } else {
-                File(MusicVaultRepository.getOutputDir(), fileName).toUri()
-            }
-        }
+        musicVaultState == MusicVaultState.COMPLETED ->
+            MusicVaultRepository.resolveMusicVaultUri(musicVaultFileName) ?: key.toUri()
         isLocal -> ContentUris.withAppendedId(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             key.substringAfter(LOCAL_KEY_PREFIX).toLong()
@@ -354,7 +347,10 @@ suspend fun Result<LibraryPage?>.completed(): Result<LibraryPage> = runCatching 
 
 @ExperimentalSerializationApi
 @OptIn(UnstableApi::class)
-suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, playlist : Playlist?) {
+suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, playlist : Playlist? = null) {
+
+    Timber.d("matchSong called: song = $song playlistId = $playlistId position = $position playlist = $playlist")
+
     val isExtPlaylist = (song.thumbnailUrl == "") && (song.durationText != "0:00")
     val random4Digit  = Random.nextInt(1000, 10000)
 
@@ -382,6 +378,8 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
     )
 
     val searchResults = searchQuery?.getOrNull()?.items
+
+    Timber.d("matchSong: $searchResults")
 
     val sourceSongWords = filteredText(cleanPrefix(song.title))
         .split(" ").filter { it.isNotEmpty() }
@@ -455,10 +453,14 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
             }
         }
 
+    Timber.d("matchSong: $matchedIndex $matchedSong $matchedSongId $artistNameString $realAlbumId $artistPairs")
+
     Database.asyncTransaction {
         try {
             if (matchedIndex != -1 && matchedSong != null && matchedSongId != null) {
                 val ytSync = isYtSyncEnabled() && playlist != null && playlist.isYoutubePlaylist && playlist.isEditable
+
+                Timber.d("matchSong: ytSync $ytSync")
 
                 // 1) PADRE PRIMA DEI FIGLI: insert atteso (suspend) del brano matchato.
                 //    Prima: Database.insert(matchedSong.asMediaItem) è fire-and-forget
@@ -476,18 +478,29 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
                 }
                 insert(matchedSongData)
 
-                // 2) rimozione LOCALE e sincrona della vecchia traccia dalla playlist
-                //    (è una riga figlia: sempre FK-safe, e deve avvenire prima della delete)
-                deleteSongFromPlaylist(song.id, playlistId)
+                Timber.d("matchSong: insert matchedSongData $matchedSongData")
 
-                // 3) ora che il padre esiste, la mappa playlist -> brano matchato
-                insert(
-                    SongPlaylistMap(
-                        songId = matchedSongId,
-                        playlistId = playlistId,
-                        position = position
-                    ).default()
-                )
+                playlistId.let { plistId ->
+                    if (playlistId == -1L || position == -1) return@let
+
+                    // 2) rimozione LOCALE e sincrona della vecchia traccia dalla playlist
+                    //    (è una riga figlia: sempre FK-safe, e deve avvenire prima della delete)
+
+                    deleteSongFromPlaylist(song.id, plistId)
+
+                    Timber.d("matchSong: deleteSongFromPlaylist ${song.id} $plistId")
+
+                    // 3) ora che il padre esiste, la mappa playlist -> brano matchato
+                    insert(
+                        SongPlaylistMap(
+                            songId = matchedSongId,
+                            playlistId = plistId,
+                            position = position
+                        ).default()
+                    )
+
+                    Timber.d("matchSong: insert SongPlaylistMap ${matchedSongId} $plistId")
+                }
 
                 // 4) album solo se c'è un browseId reale (niente Album con id = ""),
                 //    thumbnail aggiornata in sequenza, senza coroutine parallele
@@ -496,9 +509,14 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
                         Album(id = albumId, title = matchedSong.asMediaItem.mediaMetadata.albumTitle?.toString()),
                         SongAlbumMap(songId = matchedSongId, albumId = albumId, position = null)
                     )
+
+                    Timber.d("matchSong: insert Album $albumId con AongAlbumMap")
+
                     Database.album(albumId).firstOrNull()?.let { album ->
                         update(album.copy(thumbnailUrl = matchedSong.thumbnail?.url))
                     }
+
+                    Timber.d("matchSong: update Album $albumId")
                 }
 
                 // 5) artisti solo con browseId reale (niente Artist con id = "")
@@ -511,32 +529,83 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
                             SongArtistMap(songId = matchedSongId, artistId = artistId)
                         }
                     )
+
+                    Timber.d("matchSong: insert Artists $artistPairs")
                 }
 
                 Database.updateSongArtist(matchedSongId, artistNameString)
 
-                // 6) cancellazione del brano Spotify originale: SOLO dopo aver staccato la
+                Timber.d("matchSong: updateSongArtist $matchedSongId $artistNameString")
+
+                // 5b) MATCH SINGOLO (nessuna playlist nel contesto).
+                //     Quando la funzione è invocata senza playlist (playlistId = -1,
+                //     es. icona "match" di SongItem su un brano Spotify/Deezer) il brano
+                //     esterno va SOSTITUITO dal brano matchato: spostiamo su quest'ultimo
+                //     tutte le SongPlaylistMap (posizione e data di aggiunta comprese) e
+                //     conserviamo like e tempo di ascolto del brano originale.
+                //     Senza questo passaggio il match "singolo" non produceva alcun
+                //     effetto visibile: le mappe restavano legate al brano esterno e,
+                //     alla cancellazione dello stesso, venivano rimosse dal CASCADE.
+                val standaloneMatch = playlistId == -1L && position == -1
+
+                if (standaloneMatch && song.id != matchedSongId) {
+                    val originalSong = Database.getSong(song.id)
+
+                    transferSongPlaylistMaps(song.id, matchedSongId)
+
+                    originalSong?.likedAt?.let { likedAt ->
+                        Database.like(matchedSongId, likedAt)
+
+                        Timber.d("matchSong: preserved likedAt $likedAt on $matchedSongId")
+                    }
+
+                    originalSong?.totalPlayTimeMs?.takeIf { it > 0 }?.let { playTime ->
+                        Database.incrementTotalPlayTimeMs(matchedSongId, playTime)
+
+                        Timber.d("matchSong: preserved totalPlayTimeMs $playTime on $matchedSongId")
+                    }
+                }
+
+
+                // 6) cancellazione del brano originale: SOLO dopo aver staccato la
                 //    sua SongPlaylistMap (punto 2) e mai se coincide con il brano matchato
                 //    (evita di cancellare il brano a cui le mappe appena scritte referenziano)
-                if (song.thumbnailUrl == "" && song.id != matchedSongId) {
+                if (song.id != matchedSongId && (standaloneMatch || song.thumbnailUrl == "")) {
                     Database.delete(song)
+
+                    Timber.d("matchSong: delete original song $song")
                 }
 
                 // 7) operazioni remote YouTube: SOLO rete + eventuale delete di una riga
                 //    figlia (FK-safe). Nessuna scrittura locale da cui altro codice dipenda.
-                if (ytSync && playlist != null) {
+                if (ytSync && playlist != null && playlistId != -1L) {
                     CoroutineScope(Dispatchers.IO).launch {
                         if (removeYTSongFromPlaylist(song.id, playlist.browseId ?: "", playlist.id))
                             deleteSongFromPlaylist(song.id, playlistId)
                         addToPlaylist(playlist.browseId ?: "", matchedSongId)
                     }
+
+                    Timber.d("matchSong: addToPlaylist $matchedSongId")
                 }
 
+            } else if (playlistId == -1L && position == -1) {
+
+                // Match singolo senza playlist e nessun risultato: il brano resta
+                // invariato. Prima questo caso finiva nel ramo sottostante, che
+                // cancellava il brano (rimuovendolo con il CASCADE da tutte le
+                // playlist) e lo reinseriva con un id casuale SENZA SongPlaylistMap.
+                Timber.d("matchSong: standalone match without results, song left untouched ${song.id}")
             } else if (song.id == ((cleanPrefix(song.title) + song.artistsText).filter { it.isLetterOrDigit() })) {
+
+                Timber.d("matchSong: song not matched")
+
                 // Brano non trovato su YouTube: ordine corretto
                 // mappa -> brano vecchio -> brano rimpiazzo -> nuova mappa.
                 // Prima Database.delete(song) veniva eseguito con la SongPlaylistMap ancora attaccata.
-                deleteSongFromPlaylist(song.id, playlistId)
+                playlistId.let { plistId ->
+                    if (plistId == -1L) return@let
+                    deleteSongFromPlaylist(song.id, plistId)
+                }
 
                 val songNotFound = song.copy(
                     id = shuffle(song.artistsText + random4Digit + cleanPrefix(song.title) + "56Music")
@@ -544,13 +613,16 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
                 )
                 Database.delete(song)
                 insert(songNotFound)
-                insert(
-                    SongPlaylistMap(
-                        songId = songNotFound.id,
-                        playlistId = playlistId,
-                        position = position
-                    ).default()
-                )
+                playlistId.let { plistId ->
+                    if (plistId == -1L || position == -1) return@let
+                    insert(
+                        SongPlaylistMap(
+                            songId = songNotFound.id,
+                            playlistId = plistId,
+                            position = position
+                        ).default()
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -558,6 +630,36 @@ suspend fun matchSongInPlaylist(song: Song, playlistId : Long, position : Int, p
             // Nessun errore DB deve più crashare l'app durante l'import
             Timber.e(e, "matchSongInPlaylist: db write failed for song ${song.id} (playlist $playlistId)")
         }
+    }
+}
+
+/**
+ * Sposta su un altro brano TUTTI i riferimenti alle playlist di un brano.
+ *
+ * Serve al match di una canzone "singola" (chiamata senza playlist, ovvero con
+ * `playlistId = -1`): il brano esterno (Spotify/Deezer/ecc.) deve essere
+ * sostituito dal brano trovato su YouTube in tutte le playlist in cui è già
+ * presente, mantenendo posizione, data di aggiunta e setVideoId della mappa
+ * originale.
+ *
+ * Le righe figlie vengono rimosse prima di essere reinserite con il nuovo
+ * `songId`: `insert(songPlaylistMap)` è `@Insert(IGNORE)`, quindi se il brano
+ * matchato è già presente in quella playlist la riga preesistente non viene
+ * duplicata né sovrascritta.
+ *
+ * Deve essere invocata PRIMA di cancellare il brano originale: a valle il
+ * CASCADE della foreign key non deve toccare le mappe appena spostate.
+ */
+private suspend fun Database.transferSongPlaylistMaps(fromSongId: String, toSongId: String) {
+    if (fromSongId == toSongId) return
+
+    Database.songPlaylistMaps(fromSongId).forEach { map ->
+        // la riga figlia va staccata dal vecchio padre prima di ricrearla
+        deleteSongFromPlaylist(fromSongId, map.playlistId)
+
+        insert(map.copy(songId = toSongId))
+
+        Timber.d("matchSong: moved SongPlaylistMap $fromSongId -> $toSongId (playlist ${map.playlistId}, position ${map.position})")
     }
 }
 
@@ -602,86 +704,74 @@ suspend fun updateLocalPlaylist(song: Song){
 
 @ExperimentalSerializationApi
 suspend fun addToYtPlaylist(localPlaylistId: Long, position: Int, ytplaylistId: String, mediaItems: List<MediaItem>){
-    val mediaItemsChunks = mediaItems.chunked(50)
-    mediaItemsChunks.forEachIndexed { index, items ->
-        if (mediaItems.size <= 50) {}
-        else if (index == 0) {
-            SmartMessage(
-                "${mediaItems.size} "+appContext().resources.getString(R.string.songs_adding_in_yt),
-                context = appContext(),
-                durationLong = true
-            )
-        } else {
-            delay(2000)
-        }
-        addToPlaylist(ytplaylistId, items.map { it.mediaId })
-            .onSuccess {
-                items.forEachIndexed { index, item ->
-                    Database.asyncTransaction {
-                        if (songExist(item.mediaId) == 0){
-                            Database.insert(item)
-                        }
-                        Database.insert(
-                            SongPlaylistMap(
-                                songId = item.mediaId,
-                                playlistId = localPlaylistId,
-                                position = position + index
-                            ).default()
-                        )
-                    }
+    val canSyncNow = ytplaylistId.isNotBlank() && isNetworkConnected()
+    var currentPosition = position
+
+    mediaItems.chunked(50).forEachIndexed { index, items ->
+        if (canSyncNow && index > 0) delay(2000)
+
+        // Inserimento locale SEMPRE, così la playlist è aggiornata subito.
+        items.forEachIndexed { itemIndex, item ->
+            Database.asyncTransaction {
+                if (songExist(item.mediaId) == 0){
+                    Database.insert(item)
                 }
-                if (items.size == 50) {
-                    SmartMessage(
-                        "${mediaItems.size - (index + 1) * 50} Songs Remaining",
-                        context = appContext(),
-                        durationLong = false
+                Database.insert(
+                    SongPlaylistMap(
+                        songId = item.mediaId,
+                        playlistId = localPlaylistId,
+                        position = currentPosition + itemIndex
+                    ).default()
+                )
+            }
+        }
+
+        if (!canSyncNow) {
+            if (ytplaylistId.isNotBlank()) {
+                items.forEach { item ->
+                    YouTubeSyncQueue.enqueueAddSongToPlaylist(
+                        localPlaylistId = localPlaylistId,
+                        songId = item.mediaId,
+                        position = currentPosition,
                     )
                 }
             }
-            .onFailure {
-                println("YtMusic addToPlaylist (list of size ${items.size}) error: ${it.stackTraceToString()}")
-                if(it is ClientRequestException && it.response.status == HttpStatusCode.BadRequest) {
-                    SmartMessage(
-                        appContext().resources.getString(R.string.adding_yt_to_pl_failed),
-                        context = appContext(),
-                        durationLong = false
-                    )
+        } else {
+            addToPlaylist(ytplaylistId, items.map { it.mediaId })
+                .onSuccess {
                     items.forEach { item ->
-                        delay(500)
+                        YouTubeSyncQueue.clearPendingPlaylistSong(localPlaylistId, item.mediaId)
+                    }
+                }
+                .onFailure { e ->
+                    println("YtMusic addToPlaylist (list of size ${items.size}) error: ${e.stackTraceToString()}")
+                    // Fallback singolo: un singolo video non valido fa fallire
+                    // l'intero chunk, quindi riprovo brano per brano e accodo
+                    // quelli che anche così non passano.
+                    items.forEach { item ->
                         addToPlaylist(ytplaylistId, item.mediaId)
+                            .onSuccess {
+                                YouTubeSyncQueue.clearPendingPlaylistSong(localPlaylistId, item.mediaId)
+                            }
                             .onFailure {
-                                println("YtMusic addToPlaylist (list insert backup) error: ${it.stackTraceToString()}")
-                                SmartMessage(
-                                    appContext().resources.getString(R.string.songs_add_yt_failed)+"${item.mediaMetadata.title} - ${item.mediaMetadata.artist}",
-                                    type = PopupType.Error,
-                                    context = appContext(),
-                                    durationLong = false
-                                )
-                            }.onSuccess {
-                                Database.asyncTransaction {
-                                    if (songExist(item.mediaId) == 0){
-                                        Database.insert(item)
-                                    }
-                                    insert(
-                                        SongPlaylistMap(
-                                            songId = item.mediaId,
-                                            playlistId = localPlaylistId,
-                                            position = position
-                                        ).default()
-                                    )
-                                }
-                                SmartMessage(
-                                    "${items.size - (index + 1)} Songs Remaining",
-                                    context = appContext(),
-                                    durationLong = false
+                                YouTubeSyncQueue.enqueueAddSongToPlaylist(
+                                    localPlaylistId = localPlaylistId,
+                                    songId = item.mediaId,
+                                    position = currentPosition,
                                 )
                             }
                     }
                 }
-            }
+        }
+
+        currentPosition += items.size
     }
+
     SmartMessage(
-        "${mediaItems.size} "+ appContext().resources.getString(R.string.songs_added_in_yt),
+        if (canSyncNow)
+            "${mediaItems.size} " + appContext().resources.getString(R.string.songs_added_in_yt)
+        else
+            appContext().resources.getString(R.string.sync_queued_offline),
         context = appContext(),
         durationLong = true
     )
@@ -690,20 +780,35 @@ suspend fun addToYtPlaylist(localPlaylistId: Long, position: Int, ytplaylistId: 
 @ExperimentalSerializationApi
 suspend fun addSongToYtPlaylist(localPlaylistId: Long, position: Int, ytplaylistId: String, mediaItem: MediaItem){
     if (isYtSyncEnabled()) {
-        addToPlaylist(ytplaylistId,mediaItem.mediaId)
+        // La modifica locale avviene SEMPRE: l'utente vede subito il brano
+        // nella playlist, indipendentemente dallo stato della rete.
+        Database.asyncTransaction {
+            if (songExist(mediaItem.mediaId) == 0) {
+                Database.insert(mediaItem)
+            }
+            insert(
+                SongPlaylistMap(
+                    songId = mediaItem.mediaId,
+                    playlistId = localPlaylistId,
+                    position = position
+                ).default()
+            )
+        }
+
+        val canSyncNow = ytplaylistId.isNotBlank() && isNetworkConnected()
+        if (!canSyncNow) {
+            YouTubeSyncQueue.enqueueAddSongToPlaylist(localPlaylistId, mediaItem.mediaId, position)
+            SmartMessage(
+                appContext().resources.getString(R.string.songs_add_yt_sync_queued),
+                context = appContext(),
+                durationLong = true
+            )
+            return
+        }
+
+        addToPlaylist(ytplaylistId, mediaItem.mediaId)
             .onSuccess {
-                Database.asyncTransaction {
-                    if (songExist(mediaItem.mediaId) == 0) {
-                        Database.insert(mediaItem)
-                    }
-                    insert(
-                        SongPlaylistMap(
-                            songId = mediaItem.mediaId,
-                            playlistId = localPlaylistId,
-                            position = position
-                        ).default()
-                    )
-                }
+                YouTubeSyncQueue.clearPendingPlaylistSong(localPlaylistId, mediaItem.mediaId)
                 SmartMessage(
                     appContext().resources.getString(R.string.songs_add_yt_success),
                     context = appContext(),
@@ -711,13 +816,13 @@ suspend fun addSongToYtPlaylist(localPlaylistId: Long, position: Int, ytplaylist
                 )
             }
             .onFailure {
+                YouTubeSyncQueue.enqueueAddSongToPlaylist(localPlaylistId, mediaItem.mediaId, position)
                 SmartMessage(
-                    appContext().resources.getString(R.string.songs_add_yt_failed),
+                    appContext().resources.getString(R.string.songs_add_yt_sync_queued),
                     context = appContext(),
                     durationLong = true
                 )
             }
-
     }
 }
 
@@ -749,31 +854,51 @@ suspend fun addToOnlineLikedSong(mediaItem: MediaItem){
     }
 
     if (isYtSyncEnabled()) {
-        if (getLikedAt(mediaItem.mediaId) in listOf(-1L, null)) {
-            likeVideoOrSong(mediaItem.mediaId)
-                .onSuccess {
-                    Database.asyncTransaction {
-                        if (songExist(mediaItem.mediaId) == 0) {
-                            Database.insert(mediaItem)
-                        }
-                        like(mediaItem.mediaId, System.currentTimeMillis())
+        // Stato desiderato calcolato PRIMA di toccare il DB: se non è già
+        // piaciuto (o è "non piaciuto") l'azione è un like, altrimenti unlike.
+        val targetLiked = getLikedAt(mediaItem.mediaId) in listOf(-1L, null)
 
-                    }
-                    SmartMessage(
-                        appContext().resources.getString(R.string.songs_liked_yt),
-                        context = appContext(),
-                        durationLong = false
-                    )
-                }
-                .onFailure {
-                    SmartMessage(
-                        appContext().resources.getString(R.string.songs_liked_yt_failed),
-                        context = appContext(),
-                        durationLong = false
-                    )
-                }
-        } else {
+        if (!targetLiked) {
+            // Rimozione del like: delega alla funzione dedicata (gestisce anche
+            // LastFM/ListenBrainz e la coda offline).
             removeFromOnlineLikedSong(mediaItem)
+            return
+        }
+
+        // Applico subito in locale: la UI resta coerente anche offline.
+        Database.asyncTransaction {
+            if (songExist(mediaItem.mediaId) == 0) {
+                Database.insert(mediaItem)
+            }
+            like(mediaItem.mediaId, System.currentTimeMillis())
+        }
+
+        if (!isNetworkConnected()) {
+            YouTubeSyncQueue.enqueueLikeSong(mediaItem.mediaId, true)
+            SmartMessage(
+                appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
+                context = appContext(),
+                durationLong = false
+            )
+        } else {
+            val result = likeVideoOrSong(mediaItem.mediaId)
+
+            if (result.isSuccess) {
+                YouTubeSyncQueue.clearPendingSong(mediaItem.mediaId)
+                SmartMessage(
+                    appContext().resources.getString(R.string.songs_liked_yt),
+                    context = appContext(),
+                    durationLong = false
+                )
+            } else {
+                // La modifica locale è già salvata: la riporto online appena possibile.
+                YouTubeSyncQueue.enqueueLikeSong(mediaItem.mediaId, true)
+                SmartMessage(
+                    appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
+                    context = appContext(),
+                    durationLong = false
+                )
+            }
         }
     }
 }
@@ -806,28 +931,40 @@ suspend fun removeFromOnlineLikedSong(mediaItem: MediaItem){
     }
 
     if(isYtSyncEnabled()){
-        removelikeVideoOrSong(mediaItem.mediaId)
-            .onSuccess {
-                Database.asyncTransaction {
-                    if(songExist(mediaItem.mediaId) == 0){
-                        Database.insert(mediaItem)
-                    }
-                    like(mediaItem.mediaId, null)
+        // Rimozione esplicita del like: in locale la applico sempre.
+        Database.asyncTransaction {
+            if(songExist(mediaItem.mediaId) == 0){
+                Database.insert(mediaItem)
+            }
+            like(mediaItem.mediaId, null)
+        }
 
+        if (!isNetworkConnected()) {
+            YouTubeSyncQueue.enqueueLikeSong(mediaItem.mediaId, false)
+            SmartMessage(
+                appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
+                context = appContext(),
+                durationLong = false
+            )
+        } else {
+            removelikeVideoOrSong(mediaItem.mediaId)
+                .onSuccess {
+                    YouTubeSyncQueue.clearPendingSong(mediaItem.mediaId)
+                    SmartMessage(
+                        appContext().resources.getString(R.string.song_unliked_yt),
+                        context = appContext(),
+                        durationLong = false
+                    )
                 }
-                SmartMessage(
-                    appContext().resources.getString(R.string.song_unliked_yt),
-                    context = appContext(),
-                    durationLong = false
-                )
-            }
-            .onFailure {
-                SmartMessage(
-                    appContext().resources.getString(R.string.songs_unliked_yt_failed),
-                    context = appContext(),
-                    durationLong = false
-                )
-            }
+                .onFailure {
+                    YouTubeSyncQueue.enqueueLikeSong(mediaItem.mediaId, false)
+                    SmartMessage(
+                        appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
+                        context = appContext(),
+                        durationLong = false
+                    )
+                }
+        }
     }
 }
 
@@ -835,27 +972,41 @@ suspend fun removeFromOnlineLikedSong(mediaItem: MediaItem){
 @OptIn(UnstableApi::class)
 suspend fun addToYtLikedSongs(mediaItems: List<MediaItem>){
     if (isYtSyncEnabled()) {
+        val online = isNetworkConnected()
         mediaItems.forEachIndexed { index, item ->
-            delay(1000.milliseconds)
-            likeVideoOrSong(item.mediaId).onSuccess {
-                Database.asyncTransaction {
-                    if (songExist(item.mediaId) == 0) {
-                        Database.insert(item)
-                    }
-                    like(item.mediaId, System.currentTimeMillis())
+            if (online) delay(1000.milliseconds)
 
+            // Applico sempre in locale, indipendentemente dalla rete.
+            Database.asyncTransaction {
+                if (songExist(item.mediaId) == 0) {
+                    Database.insert(item)
                 }
+                like(item.mediaId, System.currentTimeMillis())
+            }
+
+            if (!online) {
+                YouTubeSyncQueue.enqueueLikeSong(item.mediaId, true)
                 SmartMessage(
-                    "${index + 1}/${mediaItems.size} " + appContext().resources.getString(R.string.songs_liked_yt),
+                    "${index + 1}/${mediaItems.size} " + appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
                     context = appContext(),
                     durationLong = false
                 )
-            }.onFailure {
-                SmartMessage(
-                    "${index + 1}/${mediaItems.size} " + appContext().resources.getString(R.string.songs_liked_yt_failed),
-                    context = appContext(),
-                    durationLong = false
-                )
+            } else {
+                likeVideoOrSong(item.mediaId).onSuccess {
+                    YouTubeSyncQueue.clearPendingSong(item.mediaId)
+                    SmartMessage(
+                        "${index + 1}/${mediaItems.size} " + appContext().resources.getString(R.string.songs_liked_yt),
+                        context = appContext(),
+                        durationLong = false
+                    )
+                }.onFailure {
+                    YouTubeSyncQueue.enqueueLikeSong(item.mediaId, true)
+                    SmartMessage(
+                        "${index + 1}/${mediaItems.size} " + appContext().resources.getString(R.string.songs_liked_yt_sync_queued),
+                        context = appContext(),
+                        durationLong = false
+                    )
+                }
             }
         }
     }

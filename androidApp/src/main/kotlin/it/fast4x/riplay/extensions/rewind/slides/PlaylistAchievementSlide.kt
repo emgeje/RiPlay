@@ -1,5 +1,6 @@
 package it.fast4x.riplay.extensions.rewind.slides
 
+import androidx.compose.foundation.background
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,8 +34,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
-import com.mikepenz.hypnoticcanvas.shaderBackground
-import com.mikepenz.hypnoticcanvas.shaders.GradientFlow
 import it.fast4x.riplay.LocalPlayerServiceBinder
 import it.fast4x.riplay.R
 import it.fast4x.riplay.commonutils.cleanPrefix
@@ -72,15 +71,7 @@ fun PlaylistAchievementSlide(slide: RewindSlide.PlaylistAchievement, isPageActiv
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .shaderBackground(GradientFlow),
-//            .shaderBackground(
-//                MeshGradient(
-//                    arrayOf(Color(0xFFFF15E5), Color(0xFFFAAEF7), Color(0xFF6903F9)),
-//                    scale = 1f
-//                )
-//            ),
-            //.shaderBackground(MesmerizingLens),
-            //.shaderBackground(GlossyGradients),
+                .background(slide.backgroundBrush),
             contentAlignment = Alignment.Center
         ) {
 

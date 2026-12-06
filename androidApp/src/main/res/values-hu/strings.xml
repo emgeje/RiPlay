@@ -10,6 +10,10 @@
     <string name="set_sleep_timer">Elalvási időzítő beállítása</string>
     <string name="add_to_playlist">Hozzáadás a lejátszási listához</string>
     <string name="go_to_album">Ugrás az albumhoz</string>
+    <string name="song_menu_view_artist">Előadó megtekintése</string>
+    <string name="song_menu_choose_artist">Előadó kiválasztása</string>
+    <string name="song_menu_artist_loading">Előadó keresése…</string>
+    <string name="song_menu_artist_unavailable">Az előadó nem érhető el. Ellenőrizd a kapcsolatot, vagy próbáld frissíteni a dal adatait.</string>
     <string name="remove_from_queue">Eltávolítás a várólistáról</string>
     <string name="remove_from_playlist">Eltávolítás a lejátszási listából</string>
     <string name="hide">Elrejtés</string>
@@ -799,6 +803,10 @@
     <string name="skip_media_on_error">Automatikus továbblépés hiba esetén</string>
     <string name="skip_media_on_error_description">Hiba esetén a lejátszó a következő elemre lép</string>
     <string name="skip_media_on_error_message">Hiba történt a(z) %1$s lejátszásakor</string>
+    <string name="youtube_stream_blocked">A YouTube leállította a lejátszást ebben a munkamenetben. A lejátszási pozíció megmarad.</string>
+    <string name="youtube_stream_blocked_retry">Újra</string>
+    <string name="youtube_native_user_agent">Android-felhasználói ügynök a YouTube-lejátszóhoz</string>
+    <string name="youtube_native_user_agent_description">Alapértelmezés szerint bekapcsolva: a lejátszó a szokásos Android WebView-azonosítót használja, így az online dalok nem állnak le nagyjából egy perc után. Kikapcsolva asztali böngészőként azonosítja magát. Ha egy videót nem sikerül beágyazni, egyszer újrapróbálja asztali azonosítóval. A lejátszó újraindul</string>
     <string name="login_required_to_play_this_media">A tartalom lejátszásához bejelentkezés szükséges</string>
     <string name="skip_media_on_notavailable_message">Az előző elem nem érhető el, továbbléptünk a következőre</string>
     <string name="search_results_for">Találatok erre:</string>
@@ -965,6 +973,21 @@
     <string name="adding_yt_to_pl_failed">Hiba történt a következő 50 dalnál. A dalok egyenként kerülnek a lejátszási listára</string>
     <string name="songs_add_yt_success">A dal hozzáadva a YouTube-lejátszási listához</string>
     <string name="songs_add_yt_failed">Nem sikerült hozzáadni a dalt a YouTube-lejátszási listához</string>
+    <string name="songs_liked_yt_sync_queued">Mentve. Amint lesz kapcsolat, szinkronizálódik a YouTube-bal.</string>
+    <string name="songs_add_yt_sync_queued">Mentve. Amint lesz kapcsolat, bekerül a YouTube-lejátszási listába.</string>
+    <string name="sync_queued_offline">Helyben mentve. Amint lesz kapcsolat, szinkronizálódik a YouTube-bal.</string>
+    <string name="yt_sync_queue_title">YouTube-szinkronizálási sor</string>
+    <string name="yt_sync_queue_pending">%1$d függőben lévő művelet</string>
+    <string name="yt_sync_queue_empty">Minden szinkronban van a YouTube-bal</string>
+    <string name="yt_sync_queue_description">A YouTube-fiókodba való feltöltésre váró kedvelések, előadók, albumok és lejátszási listák.</string>
+    <string name="yt_sync_queue_last_error">Utolsó hiba: %1$s</string>
+    <string name="yt_sync_now">Szinkronizálás most</string>
+    <string name="yt_sync_now_description">A függőben lévő műveletek azonnali újrapróbálása a YouTube-bal</string>
+    <string name="yt_sync_clear_queue">Sor ürítése</string>
+    <string name="yt_sync_clear_queue_description">Az összes függőben lévő művelet elvetése szinkronizálás nélkül</string>
+    <string name="yt_sync_clear_done">Sor kiürítve</string>
+    <string name="yt_sync_in_progress">Szinkronizálás a YouTube-bal…</string>
+    <string name="yt_sync_offline">Nincs kapcsolat: próbáld újra, amikor ismét online leszel</string>
     <string name="viewType">Nézet típusának módosítása</string>
     <string name="copy_translated_lyrics">Lefordított dalszöveg másolása</string>
     <string name="description">Leírás</string>
@@ -1088,6 +1111,15 @@
     <string name="rw_your_badge">a JELVÉNYED</string>
     <string name="rw_ready_to_know">készen állsz megismerni</string>
     <string name="rw_your_music_level">a zenei szintedet?</string>
+    <string name="rw_your_rhythm">A ritmusod</string>
+    <string name="rw_your_favourite_hour">a kedvenc órád</string>
+    <string name="rw_days_with_music">%1$d nap zenével</string>
+    <string name="rw_your_year_in_numbers">Az éved számokban</string>
+    <string name="rw_hours_listened">%1$d óra</string>
+    <string name="rw_of_music">zene</string>
+    <string name="rw_minutes_per_day">napi %1$d perc</string>
+    <string name="rw_on_average">átlagosan</string>
+    <string name="rw_no_rewinds_yet">Még nincs elérhető visszatekintés.\nHallgass egy kis zenét, és nézz vissza később!</string>
     <string name="snow_effect">Hóesés effektus</string>
     <string name="at_tap_to_identify_a_song">Koppints egy dal felismeréséhez</string>
     <string name="at_start_listening">Hallgatás indítása</string>
@@ -1428,18 +1460,6 @@
     <string name="storage_your_device_is_running_out_of_storage_the_app_may_not_work_properly">Az eszközön elfogyóban van a tárhely. Előfordulhat, hogy az alkalmazás nem működik megfelelően.</string>
     <string name="storage_your_device_is_low_on_storage_consider_freeing_up_some_space_soon">Az eszközön kevés a szabad tárhely. Érdemes hamarosan helyet felszabadítani.</string>
     <string name="settings_music_vault_title">Music Vault</string>
-    <string name="settings_music_vault_enable_personal_audio_saving">Személyes hangmentés engedélyezése</string>
-    <string name="settings_music_vault_save_songs_from_youtube_for_personal_offline_listening">Dalok mentése a YouTube-ról személyes, offline hallgatáshoz.</string>
-    <string name="disclaimer_music_vault_title_before_you_use_music_vault">Mielőtt használnád a Music Vaultot</string>
-    <string name="disclaimer_music_vault_info_lets_you_save_audio_from_youtube_solely_for_personal_offline_listening">A Music Vault lehetővé teszi, hogy hanganyagot ments a YouTube-ról kizárólag személyes, offline hallgatás céljára.</string>
-    <string name="disclaimer_music_vault_info1_please_be_aware_that">Kérjük, vedd figyelembe, hogy:</string>
-    <string name="disclaimer_music_vault_info2_downloading_youtube_content_without_a_premium_subscription_may_violate_youtube_s_terms_of_service">A YouTube-tartalmak Premium-előfizetés nélküli letöltése sértheti a YouTube Általános Szerződési Feltételeit.</string>
-    <string name="disclaimer_music_vault_info3_saved_content_is_for_personal_use_only_redistribution_or_commercial_use_is_not_permitted">A mentett tartalom kizárólag személyes használatra szolgál. Továbbterjesztése vagy kereskedelmi célú felhasználása nem engedélyezett.</string>
-    <string name="disclaimer_music_vault_info4_this_feature_is_provided_as_is_the_developer_is_not_responsible_for_any_misuse">Ez a funkció „ahogy van” alapon érhető el. A fejlesztő nem vállal felelősséget semmilyen visszaélésért.</string>
-    <string name="disclaimer_music_vault_info5_by_continuing_you_confirm_that_you_will_use_this_feature_responsibly_and_solely_for_personal_use">A folytatással megerősíted, hogy a funkciót felelősen és kizárólag személyes célra használod.</string>
-    <string name="disclaimer_music_vault_accept_i_understand">Megértettem</string>
-    <string name="disclaimer_music_vault_decline">Elutasítás</string>
-    <string name="settings_music_vault_folder_music_vault">Music Vault mappája</string>
     <string name="settings_music_vault_restore_default_folder">Alapértelmezett mappa visszaállítása</string>
     <string name="offline">Offline</string>
     <string name="exit_from_riplay">Kilépés a RiPlayből</string>
@@ -1651,6 +1671,7 @@
     <string name="error_import_failed">A művelet nem hajtható végre: váratlan hiba történt az importálás során.</string>
     <string name="info_import_completed">Az importálás befejeződött. Importált számok: %1$d</string>
     <string name="info_import_completed_with_skipped">Az importálás figyelmeztetésekkel befejeződött. Importált számok: %1$d, kihagyva: %2$d</string>
+    <string name="info_import_importing">Importálás: %1$s</string>
     <string name="error_song_rematch_failed">A művelet nem hajtható végre: hiba történt a dal frissítése közben.</string>
     <string name="info_song_rematch_completed">A dal sikeresen frissítve.</string>
     <!-- Alarm (Sveglia) -->
@@ -1773,4 +1794,7 @@
     <string name="zoundhub_resolver_confirm">Megerősítés és javaslat megnyitása</string>
     <string name="zoundhub_resolver_confirm_paste">Hivatkozás használata</string>
     <string name="zoundhub_resolver_saved">Spotify-azonosító mentve: legközelebb újra felhasználjuk</string>
+    <string name="settings_plugins_no_plugins_detected">Nem található bővítmény</string>
+    <string name="settings_plugins_click_to_visit_the_github_plugins_page">Kattints a GitHub bővítményoldalának megnyitásához</string>
+    <string name="settings_plugins_title">Bővítmények</string>
 </resources>

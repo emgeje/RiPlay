@@ -1,5 +1,6 @@
 package it.fast4x.riplay.extensions.rewind.slides
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,8 +28,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mikepenz.hypnoticcanvas.shaderBackground
-import com.mikepenz.hypnoticcanvas.shaders.MeshGradient
 import it.fast4x.riplay.extensions.rewind.data.AnimatedContent
 import it.fast4x.riplay.extensions.rewind.data.AnimationType
 import it.fast4x.riplay.extensions.rewind.data.RewindSlide
@@ -57,15 +56,7 @@ fun TopPlaylistsSlide(slide: RewindSlide.TopPlaylists, isPageActive: Boolean = f
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .shaderBackground(
-                    MeshGradient(
-                        colors = listOf(
-                            Color.Yellow.copy(alpha = 0.5f),
-                            Color.Blue,
-                            Color.Green.copy(alpha = 0.5f)
-                        ).toTypedArray()
-                    )
-                ),
+                .background(slide.backgroundBrush),
             contentAlignment = Alignment.Center
         ) {
 
@@ -94,7 +85,7 @@ fun TopPlaylistsSlide(slide: RewindSlide.TopPlaylists, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 2000,
+                    delay = 900,
                     animationType = AnimationType.SPRING_SCALE_IN
                 ) {
                     Card(

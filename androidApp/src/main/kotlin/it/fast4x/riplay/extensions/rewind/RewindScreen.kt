@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import com.mikepenz.hypnoticcanvas.shaderBackground
 import it.fast4x.riplay.R
 import it.fast4x.riplay.enums.NavRoutes
 import it.fast4x.riplay.extensions.rewind.data.RewindSlide
@@ -62,7 +61,7 @@ import it.fast4x.riplay.extensions.rewind.slides.TopArtistsSlide
 import it.fast4x.riplay.extensions.rewind.slides.TopPlaylistsSlide
 import it.fast4x.riplay.extensions.rewind.slides.TopSongsSlide
 import it.fast4x.riplay.extensions.rewind.utils.getRewindYears
-import it.fast4x.riplay.extensions.rewind.utils.shadersList
+import it.fast4x.riplay.extensions.rewind.utils.rewindYearBrush
 import it.fast4x.riplay.extensions.visualbitmap.VisualBitmapCreator
 import it.fast4x.riplay.extensions.smoothloader.LoaderScreen
 import it.fast4x.riplay.ui.components.themed.Title
@@ -70,7 +69,6 @@ import it.fast4x.riplay.ui.items.RewindItem
 import it.fast4x.riplay.utils.colorPalette
 import kotlinx.coroutines.delay
 import java.util.Calendar
-import kotlin.random.Random
 
 
 @Composable
@@ -99,10 +97,13 @@ fun DynamicRewindSlide(slide: RewindSlide, isPageActive: Boolean) {
 @Composable
 fun RewindScreen(year: Int? = null) {
 
-    val factory = remember {
+    val factory = remember(year) {
         RewindViewModelFactory(year)
     }
-    val viewModel = viewModel(RewindViewModel::class.java, factory = factory)
+    val viewModel = viewModel<RewindViewModel>(
+        key = "rewind_${year ?: "default"}",
+        factory = factory
+    )
 
     val state by viewModel.uiState.collectAsState()
 
@@ -121,27 +122,31 @@ fun RewindScreen(year: Int? = null) {
             HorizontalPager(
                 userScrollEnabled = !autoSwipe,
                 state = pagerState,
+                beyondViewportPageCount = 0,
                 modifier = Modifier.fillMaxSize()
             ) { pageIndex ->
+                val slide = pages.getOrNull(pageIndex) ?: return@HorizontalPager
                 val isPageActive = pagerState.currentPage == pageIndex
                 VisualBitmapCreator(modifier = Modifier.fillMaxSize()) {
                     DynamicRewindSlide(
-                        slide = pages[pageIndex],
+                        slide = slide,
                         isPageActive = isPageActive
                     )
                 }
             }
 
 
-            LaunchedEffect(Unit, autoSwipe) {
+            LaunchedEffect(autoSwipe, pages.size) {
                 if (!autoSwipe) return@LaunchedEffect
-                for (i in pagerState.currentPage until pagerState.pageCount) {
-                    pagerState.animateScrollToPage(i)
+                while (true) {
                     delay(autoSwipeDelay)
-                    if (i==pagerState.pageCount-1) {
+                    val nextPage = pagerState.currentPage + 1
+                    if (nextPage >= pagerState.pageCount) {
                         pagerState.animateScrollToPage(0)
                         autoSwipe = false
+                        return@LaunchedEffect
                     }
+                    pagerState.animateScrollToPage(nextPage)
                 }
             }
 
@@ -238,15 +243,12 @@ fun HomepageRewind(
                     showName = false,
                     thumbnailSizeDp = playlistThumbnailSizeDp,
                     thumbnailContent = {
+                        // Static gradient: a live AGSL shader for every tile froze
+                        // the home page and crashed on some devices.
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .shaderBackground(
-                                    shadersList()[Random.nextInt(
-                                        0,
-                                        shadersList().size - 1
-                                    )]
-                                )
+                                .background(rewindYearBrush(year))
                         ) {
                             Text(
                                 text = year.toString(),
@@ -264,7 +266,6 @@ fun HomepageRewind(
                             fadeInSpec = null,
                             fadeOutSpec = null
                         )
-                        .fillMaxSize()
                         .clickable(
                             onClick = { navController.navigate(route = "${NavRoutes.rewind.name}/${year}") }
                         ),

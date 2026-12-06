@@ -1,5 +1,6 @@
 package it.fast4x.riplay.extensions.rewind.slides
 
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.EaseInOutCubic
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -33,7 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -42,21 +43,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mikepenz.hypnoticcanvas.shaderBackground
-import com.mikepenz.hypnoticcanvas.shaders.GradientFlow
-import com.mikepenz.hypnoticcanvas.shaders.MeshGradient
 import it.fast4x.riplay.R
 import it.fast4x.riplay.extensions.rewind.data.AnimatedContent
 import it.fast4x.riplay.extensions.rewind.data.AnimationType
 import it.fast4x.riplay.extensions.rewind.data.RewindSlide
 import it.fast4x.riplay.extensions.rewind.data.slideTitleFontSize
-import it.fast4x.riplay.extensions.rewind.utils.colorsList
 import it.fast4x.riplay.extensions.visualbitmap.VisualBitmapCreator
 import it.fast4x.riplay.ui.items.SongItem
 import it.fast4x.riplay.ui.styling.Dimensions
 import it.fast4x.riplay.ui.styling.px
 import kotlinx.coroutines.delay
-import kotlin.random.Random
 
 
 @Composable
@@ -86,11 +82,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .shaderBackground(
-                    MeshGradient(
-                        (colorsList()[Random.nextInt(0, colorsList().size - 1)]).toTypedArray()
-                    )
-                ),
+                .background(slide.backgroundBrush),
             contentAlignment = Alignment.Center
         ) {
 
@@ -104,7 +96,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 500,
+                    delay = 400,
                     animationType = AnimationType.SPRING_SCALE_IN
                 ) {
                     Text(
@@ -119,7 +111,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 500,
+                    delay = 600,
                     animationType = AnimationType.SLIDE_FROM_UP
                 ) {
                     Text(
@@ -138,7 +130,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 500,
+                    delay = 750,
                     animationType = AnimationType.SLIDE_FROM_UP
                 ) {
                     Text(
@@ -157,7 +149,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 500,
+                    delay = 900,
                     animationType = AnimationType.SLIDE_FROM_UP
                 ) {
                     Text(
@@ -176,7 +168,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 AnimatedContent(
                     isVisible = isContentVisible,
-                    delay = 500,
+                    delay = 1050,
                     animationType = AnimationType.SLIDE_FROM_UP
                 ) {
                     Text(
@@ -195,7 +187,7 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
 
                 Spacer(modifier = Modifier.height(46.dp))
 
-                AnimatedContent(isVisible = isContentVisible, delay = 1500) {
+                AnimatedContent(isVisible = isContentVisible, delay = 1400) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -212,7 +204,10 @@ fun IntermediateSlide(slide: RewindSlide.Intermediate, isPageActive: Boolean = f
                             tint = Color.White,
                             modifier = Modifier
                                 .size(48.dp)
-                                .scale(scale)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
                         )
                     }
                 }

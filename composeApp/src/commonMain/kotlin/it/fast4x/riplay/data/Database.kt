@@ -29,13 +29,11 @@ import it.fast4x.riplay.data.dao.SongArtistCrossRefDao
 import it.fast4x.riplay.data.dao.SongDao
 import it.fast4x.riplay.data.dao.UnplayableTracksDao
 import it.fast4x.riplay.data.dao.WebDavAccountDao
+import it.fast4x.riplay.data.dao.YouTubeSyncOperationDao
 import it.fast4x.riplay.data.dao.ZoundHubDecisionDao
 import it.fast4x.riplay.data.models.Album
-import it.fast4x.riplay.data.models.AppSettingsEntity
-import it.fast4x.riplay.data.models.AppearancePresetEntity
 import it.fast4x.riplay.data.models.Artist
 import it.fast4x.riplay.data.models.ArtistDiscography
-import it.fast4x.riplay.data.models.ArtistRelation
 import it.fast4x.riplay.data.models.Blacklist
 import it.fast4x.riplay.data.models.Event
 import it.fast4x.riplay.data.models.EventWithSong
@@ -54,36 +52,31 @@ import it.fast4x.riplay.data.models.Recommendation
 import it.fast4x.riplay.data.models.SearchQuery
 import it.fast4x.riplay.data.models.Song
 import it.fast4x.riplay.data.models.SongAlbumMap
-import it.fast4x.riplay.data.models.SongArtistCrossRef
 import it.fast4x.riplay.data.models.SongArtistMap
 import it.fast4x.riplay.data.models.SongEntity
 import it.fast4x.riplay.data.models.SongPlaylistMap
 import it.fast4x.riplay.data.models.SongWithContentLength
-import it.fast4x.riplay.data.models.SortedSongPlaylistMap
-import it.fast4x.riplay.data.models.UnplayableTrack
 import it.fast4x.riplay.data.models.UserArtistAffinity
 import it.fast4x.riplay.data.models.UserEraAffinity
 import it.fast4x.riplay.data.models.UserKeywordAffinity
 import it.fast4x.riplay.enums.AlbumSortBy
-import it.fast4x.riplay.enums.AlbumNature
-import it.fast4x.riplay.enums.ArtistNature
 import it.fast4x.riplay.enums.ArtistSortBy
 import it.fast4x.riplay.enums.BuiltInPlaylist
 import it.fast4x.riplay.enums.PlaylistSongSortBy
 import it.fast4x.riplay.enums.PlaylistSortBy
 import it.fast4x.riplay.enums.SongSortBy
 import it.fast4x.riplay.enums.SortOrder
-import it.fast4x.riplay.extensions.musicbrainz.models.ExternalLink
 import it.fast4x.riplay.extensions.rewind.data.AlbumMostListened
 import it.fast4x.riplay.extensions.rewind.data.AlbumsListenedCount
 import it.fast4x.riplay.extensions.rewind.data.ArtistMostListened
 import it.fast4x.riplay.extensions.rewind.data.ArtistsListenedCount
+import it.fast4x.riplay.extensions.rewind.data.ListeningHour
+import it.fast4x.riplay.extensions.rewind.data.ListeningYearsRange
 import it.fast4x.riplay.extensions.rewind.data.PlaylistMostListened
 import it.fast4x.riplay.extensions.rewind.data.PlaylistsListenedCount
 import it.fast4x.riplay.extensions.rewind.data.SongMostListened
 import it.fast4x.riplay.extensions.rewind.data.SongsListenedCount
-import it.fast4x.riplay.musicvault.MusicVaultState
-import androidx.sqlite.SQLiteConnection
+import it.fast4x.riplay.enums.MusicVaultState
 import androidx.room.execSQL
 import androidx.room.useWriterConnection
 import kotlinx.coroutines.CoroutineScope
@@ -150,6 +143,9 @@ interface Database {
         }
         fun zoundHubDecisionDao(): ZoundHubDecisionDao {
             return (getDatabaseInitializer()).zoundHubDecisionDao()
+        }
+        fun youtubeSyncOperationDao(): YouTubeSyncOperationDao {
+            return (getDatabaseInitializer()).youtubeSyncOperationDao()
         }
     }
 
@@ -2775,6 +2771,9 @@ interface Database {
     @Query("DELETE FROM SongPlaylistMap WHERE songId = :id and playlistId = :playlistId")
     suspend fun deleteSongFromPlaylist(id: String, playlistId: Long)
 
+    @Query("SELECT * FROM SongPlaylistMap WHERE songId = :songId")
+    suspend fun songPlaylistMaps(songId: String): List<SongPlaylistMap>
+
     @Query("SELECT setVideoId FROM SongPlaylistMap WHERE songId = :id and playlistId = :playlistId")
     fun getSetVideoIdFromPlaylist(id: String, playlistId: Long): Flow<String?>
 
@@ -2847,79 +2846,99 @@ interface Database {
 
 
     //*****REWIND********
-    @Transaction
-    @Query("SELECT Song.*, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Event INNER JOIN Song ON Song.id = songId WHERE " +
-            "CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year " +
-            "GROUP BY songId  ORDER BY SUM(Event.playTime) DESC LIMIT :limit")
+    // Le query del Rewind lavorano su un intervallo di timestamp in millisecondi
+    // (invece di applicare strftime() su ogni singola riga) e aggregano gli eventi
+    // di ascolto per brano prima di unirli alle tabelle dei metadati: con librerie
+    // grandi le vecchie query dovevano scansionare e convertire l'intera tabella
+    // Event per ogni sezione, rendendo il riassunto annuale lentissimo.
+    @Query("SELECT Song.*, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Event INNER JOIN Song ON Song.id = songId " +
+            "WHERE Event.timestamp >= :from AND Event.timestamp < :to " +
+            "GROUP BY songId ORDER BY SUM(Event.playTime) DESC LIMIT :limit")
     @RewriteQueriesToDropUnusedColumns
-    fun songMostListenedByYear(year: Int, limit: Int = 1): Flow<List<SongMostListened>>
+    suspend fun songMostListenedByYear(from: Long, to: Long, limit: Int = 1): List<SongMostListened>
 
-    @Transaction
-    @Query("SELECT Album.*, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Album " +
+    @Query("SELECT Album.*, ((SUM(played.playTime) / 60) / 1000) as minutes FROM Album " +
             "INNER JOIN SongAlbumMap ON Album.id = SongAlbumMap.albumId " +
-            "INNER JOIN Song ON Song.id = SongAlbumMap.songId " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year " +
-            "GROUP BY Album.id ORDER BY SUM(Event.playTime) DESC LIMIT :limit")
+            "INNER JOIN (SELECT songId, SUM(playTime) as playTime FROM Event WHERE Event.timestamp >= :from AND Event.timestamp < :to GROUP BY songId) played ON played.songId = SongAlbumMap.songId " +
+            "GROUP BY Album.id ORDER BY SUM(played.playTime) DESC LIMIT :limit")
     @RewriteQueriesToDropUnusedColumns
-    fun albumMostListenedByYear(year: Int, limit: Int = 1): Flow<List<AlbumMostListened>>
+    suspend fun albumMostListenedByYear(from: Long, to: Long, limit: Int = 1): List<AlbumMostListened>
 
-    @Transaction
-    @Query("SELECT Playlist.*, ((SUM(Event.playTime) / 60) / 1000) as minutes, COUNT(DISTINCT SongPlaylistMap.songId) AS songs FROM Playlist " +
+    @Query("SELECT Playlist.*, ((SUM(played.playTime) / 60) / 1000) as minutes, COUNT(DISTINCT SongPlaylistMap.songId) AS songs FROM Playlist " +
             "INNER JOIN SongPlaylistMap ON Playlist.id = SongPlaylistMap.playlistId " +
-            "INNER JOIN Song ON Song.id = SongPlaylistMap.songId " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year " +
-            "GROUP BY Playlist.id ORDER BY SUM(Event.playTime) DESC LIMIT :limit")
+            "INNER JOIN (SELECT songId, SUM(playTime) as playTime FROM Event WHERE Event.timestamp >= :from AND Event.timestamp < :to GROUP BY songId) played ON played.songId = SongPlaylistMap.songId " +
+            "GROUP BY Playlist.id ORDER BY SUM(played.playTime) DESC LIMIT :limit")
     @RewriteQueriesToDropUnusedColumns
-    fun playlistMostListenedByYear(year: Int, limit: Int = 1): Flow<List<PlaylistMostListened>>
+    suspend fun playlistMostListenedByYear(from: Long, to: Long, limit: Int = 1): List<PlaylistMostListened>
 
-    @Transaction
-    @Query("SELECT Artist.*, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Artist " +
-            "INNER JOIN Song ON Artist.name LIKE '%' || Song.artistsText || '%'  " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year " +
-            "GROUP BY Artist.id ORDER BY SUM(Event.playTime) DESC LIMIT :limit")
+    // NOTA IMPORTANTE sulle query "artisti":
+    // il vecchio "Artist INNER JOIN Song ON Artist.name LIKE '%'||Song.artistsText||'%'"
+    // è un prodotto cartesiano con LIKE (O(artisti x brani)): con una libreria reale
+    // sono milioni di confronti e la query resta bloccata per minuti, bloccando una
+    // connessione del pool e quindi l'intera schermata (loader infinito).
+    // Ora si aggregano prima i testi artista e il LIKE viene applicato solo sulle
+    // prime :limit voci.
+    @Query("SELECT Artist.*, agg.minutes AS minutes FROM Artist " +
+            "INNER JOIN (SELECT Song.artistsText AS artistsText, ((SUM(played.playTime) / 60) / 1000) AS minutes " +
+            "            FROM Song INNER JOIN (SELECT songId, SUM(playTime) AS playTime FROM Event WHERE Event.timestamp >= :from AND Event.timestamp < :to GROUP BY songId) played ON played.songId = Song.id " +
+            "            GROUP BY Song.artistsText ORDER BY SUM(played.playTime) DESC LIMIT :limit) agg " +
+            "ON Artist.name LIKE '%' || agg.artistsText || '%' " +
+            "GROUP BY Artist.id ORDER BY MAX(agg.minutes) DESC LIMIT :limit")
     @RewriteQueriesToDropUnusedColumns
-    fun artistMostListenedByYear(year: Int, limit: Int = 1): Flow<List<ArtistMostListened>>
+    suspend fun artistMostListenedByYear(from: Long, to: Long, limit: Int = 1): List<ArtistMostListened>
 
-    @Transaction
-    @Query("SELECT COUNT(DISTINCT Song.id) AS songs, ((SUM(Event.playTime) / 60) / 1000) as minutes " +
-            "FROM Event INNER JOIN Song ON Song.id = Event.songId " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year ")
+    @Query("SELECT COUNT(DISTINCT Event.songId) AS songs, COALESCE((SUM(Event.playTime) / 60) / 1000, 0) as minutes " +
+            "FROM Event WHERE Event.timestamp >= :from AND Event.timestamp < :to")
     @RewriteQueriesToDropUnusedColumns
-    fun songsListenedCountByYear(year: Int): Flow<SongsListenedCount>
+    suspend fun songsListenedCountByYear(from: Long, to: Long): SongsListenedCount
 
-    @Transaction
-    @Query("SELECT COUNT(DISTINCT Album.id) as albums, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Album " +
-            "INNER JOIN SongAlbumMap ON Album.id = SongAlbumMap.albumId " +
-            "INNER JOIN Song ON Song.id = SongAlbumMap.songId " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year ")
+    @Query("SELECT COUNT(DISTINCT SongAlbumMap.albumId) as albums, COALESCE((SUM(Event.playTime) / 60) / 1000, 0) as minutes " +
+            "FROM Event INNER JOIN SongAlbumMap ON SongAlbumMap.songId = Event.songId " +
+            "WHERE Event.timestamp >= :from AND Event.timestamp < :to")
     @RewriteQueriesToDropUnusedColumns
-    fun albumsListenedCountByYear(year: Int): Flow<AlbumsListenedCount?>
+    suspend fun albumsListenedCountByYear(from: Long, to: Long): AlbumsListenedCount
 
-    @Transaction
-    @Query("SELECT COUNT(DISTINCT Artist.id) as artists, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Artist " +
-            "INNER JOIN Song ON Artist.name LIKE '%' || Song.artistsText || '%'  " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year ")
+    @Query("SELECT COUNT(DISTINCT Song.artistsText) as artists, " +
+            "COALESCE((SUM(played.playTime) / 60) / 1000, 0) as minutes " +
+            "FROM Song " +
+            "INNER JOIN (SELECT songId, SUM(playTime) AS playTime FROM Event WHERE Event.timestamp >= :from AND Event.timestamp < :to GROUP BY songId) played ON played.songId = Song.id")
     @RewriteQueriesToDropUnusedColumns
-    fun artistsListenedCountByYear(year: Int): Flow<ArtistsListenedCount?>
+    suspend fun artistsListenedCountByYear(from: Long, to: Long): ArtistsListenedCount
 
-    @Transaction
-    @Query("SELECT COUNT(DISTINCT Playlist.id) as playlists, ((SUM(Event.playTime) / 60) / 1000) as minutes FROM Playlist " +
-            "INNER JOIN SongPlaylistMap ON Playlist.id = SongPlaylistMap.playlistId " +
-            "INNER JOIN Song ON Song.id = SongPlaylistMap.songId " +
-            "INNER JOIN Event ON Event.songId = Song.id " +
-            "WHERE CAST(strftime('%Y',Event.timestamp / 1000,'unixepoch') as INTEGER) = :year ")
+    @Query("SELECT COUNT(DISTINCT SongPlaylistMap.playlistId) as playlists, COALESCE((SUM(Event.playTime) / 60) / 1000, 0) as minutes " +
+            "FROM Event INNER JOIN SongPlaylistMap ON SongPlaylistMap.songId = Event.songId " +
+            "WHERE Event.timestamp >= :from AND Event.timestamp < :to")
     @RewriteQueriesToDropUnusedColumns
-    fun playlistsListenedCountByYear(year: Int): Flow<PlaylistsListenedCount?>
+    suspend fun playlistsListenedCountByYear(from: Long, to: Long): PlaylistsListenedCount
 
-    @Transaction
-    @Query("SELECT DISTINCT CAST(strftime('%Y',timestamp / 1000,'unixepoch') as INTEGER) as year FROM Event " +
-            "WHERE playTime IS NOT NULL ORDER BY timestamp DESC LIMIT :limit")
-    fun rewindYears(limit: Int = 5): Flow<List<Int>>
+    /**
+     * First and last listening timestamp of the whole history.
+     * Cheapest aggregate usable to build the list of the years with data: no
+     * strftime() on every row, no DISTINCT and no temporary b-tree for the sort.
+     * Every row of Event is a listened track (even when the playTime has not been
+     * computed yet), so there is no filter: filtering on playTime > 0 made the
+     * list empty for the users whose listening time was not recorded yet.
+     */
+    @Query("SELECT MIN(Event.timestamp) AS minTimestamp, MAX(Event.timestamp) AS maxTimestamp FROM Event")
+    suspend fun listeningYearsRange(): ListeningYearsRange
+
+    /**
+     * Number of different days (UTC) in which the user listened to something.
+     * Plain integer math on the timestamp: no string conversion for every row.
+     */
+    @Query("SELECT COUNT(DISTINCT Event.timestamp / 86400000) AS days FROM Event " +
+            "WHERE Event.timestamp >= :from AND Event.timestamp < :to")
+    suspend fun listeningDaysByYear(from: Long, to: Long): Int
+
+    /**
+     * Hour of the day with the highest listening time.
+     * 'localtime' makes the hour match the clock of the user.
+     */
+    @Query("SELECT CAST(strftime('%H', Event.timestamp / 1000, 'unixepoch', 'localtime') AS INTEGER) AS hour, " +
+            "SUM(Event.playTime) AS playTime FROM Event " +
+            "WHERE Event.timestamp >= :from AND Event.timestamp < :to " +
+            "GROUP BY hour ORDER BY playTime DESC LIMIT 1")
+    suspend fun favouriteHourByYear(from: Long, to: Long): ListeningHour?
 
 
     //*************
@@ -2987,6 +3006,21 @@ interface Database {
         fileName: String,
         thumbnailFileName: String
     )
+
+    /**
+     * Reset completo dello stato Music Vault per un brano (annullamento o
+     * rimozione): stato NONE e nomi file azzerati. Senza questa query il
+     * chiamante rischia di usare [updateMusicVaultCompleted] con il suo
+     * default COMPLETED, lasciando il brano "completato" senza file.
+     */
+    @Query("""
+    UPDATE Song
+    SET musicVaultState = 'NONE',
+        musicVaultFileName = NULL,
+        musicVaultThumbnailFileName = NULL
+    WHERE id = :id
+""")
+    suspend fun clearMusicVault(id: String)
 
     @Query("SELECT * FROM Song WHERE musicVaultState = 'COMPLETED'")
     fun musicVaultSongs(): Flow<List<Song>>

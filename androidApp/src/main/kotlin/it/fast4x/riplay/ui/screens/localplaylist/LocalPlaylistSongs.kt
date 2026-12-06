@@ -2,7 +2,6 @@ package it.fast4x.riplay.ui.screens.localplaylist
 
 
 import it.fast4x.riplay.ui.components.tv.tvFocusRing
-import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
@@ -94,8 +93,6 @@ import it.fast4x.environment.utils.completed
 import it.fast4x.riplay.LocalAppSettingsManager
 import it.fast4x.riplay.LocalAppearanceSettingsManager
 import it.fast4x.riplay.data.Database
-import it.fast4x.riplay.data.Database.Companion.songAlbumInfo
-import it.fast4x.riplay.data.Database.Companion.songArtistInfo
 import it.fast4x.riplay.LocalPlayerServiceBinder
 import it.fast4x.riplay.LocalSelectedQueue
 import it.fast4x.riplay.R
@@ -178,7 +175,7 @@ import it.fast4x.riplay.utils.addToYtLikedSongs
 import it.fast4x.riplay.utils.addToYtPlaylist
 import it.fast4x.riplay.utils.asSong
 import it.fast4x.riplay.utils.formatAsDuration
-import it.fast4x.riplay.utils.matchSongInPlaylist
+import it.fast4x.riplay.utils.matchSong
 import it.fast4x.riplay.utils.isExplicit
 import it.fast4x.riplay.utils.mediaItemToggleLike
 import it.fast4x.riplay.utils.move
@@ -188,6 +185,7 @@ import it.fast4x.riplay.utils.forcePlay
 import it.fast4x.riplay.utils.removeYTSongFromPlaylist
 import it.fast4x.riplay.utils.removeFromOnlineLikedSong
 import it.fast4x.riplay.utils.updateLocalPlaylist
+import it.fast4x.riplay.utils.YouTubeSyncQueue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import sh.calvin.reorderable.ReorderableItem
@@ -196,6 +194,7 @@ import it.fast4x.riplay.extensions.persist.persistList
 import it.fast4x.riplay.ui.components.themed.SongMatchingDialog
 import it.fast4x.riplay.ui.components.themed.rememberZoundHubAiHiddenPredicate
 import it.fast4x.riplay.ui.components.themed.zoundHubArtistNames
+import it.fast4x.riplay.utils.formatAsTime
 import it.fast4x.riplay.utils.isDeezerTrack
 import it.fast4x.riplay.utils.isSpotifyTrack
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -476,11 +475,26 @@ fun LocalPlaylistSongs(
             onConfirm = {
                 CoroutineScope(Dispatchers.IO).launch {
                     if (isYtSyncEnabled() && playlistPreview?.playlist?.isYoutubePlaylist == true) {
-                        if (playlistPreview?.playlist?.isEditable == true) {
-                            playlistPreview?.playlist?.browseId?.let {EnvironmentExt.deletePlaylist(cleanPrefix(it))
+                        val playlist = playlistPreview?.playlist
+                        val remoteId = playlist?.browseId?.let { cleanPrefix(it) }
+                        if (playlist != null && remoteId != null) {
+                            if (playlist.isEditable) {
+                                if (!isNetworkConnected) {
+                                    YouTubeSyncQueue.enqueueDeletePlaylist(remoteId)
+                                } else {
+                                    EnvironmentExt.deletePlaylist(remoteId)
+                                        .onFailure { YouTubeSyncQueue.enqueueDeletePlaylist(remoteId) }
+                                }
+                            } else {
+                                // Rimozione dalla libreria di una playlist non
+                                // modificabile: equivale a togliere il like.
+                                if (!isNetworkConnected) {
+                                    YouTubeSyncQueue.enqueueLikeAlbum(remoteId, false)
+                                } else {
+                                    EnvironmentExt.removelikePlaylistOrAlbum(remoteId)
+                                        .onFailure { YouTubeSyncQueue.enqueueLikeAlbum(remoteId, false) }
+                                }
                             }
-                        } else {
-                            playlistPreview?.playlist?.browseId?.let {EnvironmentExt.removelikePlaylistOrAlbum(cleanPrefix(it))}
                         }
                     }
                     Database.asyncTransaction {
@@ -674,10 +688,17 @@ fun LocalPlaylistSongs(
                 if (isRenaming) {
                     CoroutineScope(Dispatchers.IO).launch {
                         if (isYtSyncEnabled() && (playlistPreview?.playlist?.isEditable == true)) {
-                            //println("Innertube YtMusic try to rename Playlist with browseId: ${playlistPreview?.playlist?.browseId}, name: $text")
-                            playlistPreview?.playlist?.browseId?.let {
-                                //println("Innertube YtMusic renamePlaylist with id: $it, name: $text")
-                                EnvironmentExt.renamePlaylist(cleanPrefix(it), text)
+                            val playlist = playlistPreview?.playlist
+                            val remoteId = playlist?.browseId?.let { cleanPrefix(it) }
+                            if (playlist != null && remoteId != null) {
+                                if (!isNetworkConnected) {
+                                    YouTubeSyncQueue.enqueueRenamePlaylist(playlist.id, text)
+                                } else {
+                                    EnvironmentExt.renamePlaylist(remoteId, text)
+                                        .onFailure {
+                                            YouTubeSyncQueue.enqueueRenamePlaylist(playlist.id, text)
+                                        }
+                                }
                             }
                         }
                         Database.asyncTransaction {
@@ -807,7 +828,7 @@ fun LocalPlaylistSongs(
                 playlistSongsSortByPosition.forEachIndexed { index, video ->
                     if (video.song.id == (cleanPrefix(video.song.title)+video.song.artistsText).filter{it.isLetterOrDigit()}){
                         jobs.add(coroutineScope.launch(Dispatchers.IO) {
-                            matchSongInPlaylist(
+                            matchSong(
                                 song = video.song,
                                 playlistId = playlistId,
                                 position = index,
@@ -839,7 +860,7 @@ fun LocalPlaylistSongs(
             playlistSongsSortByPosition.forEachIndexed { index, video ->
                 if (!(video.song.id.startsWith(LOCAL_KEY_PREFIX))) {
                     jobs.add(coroutineScope.launch(Dispatchers.IO) {
-                        matchSongInPlaylist(
+                        matchSong(
                             song = video.song,
                             playlistId = playlistId,
                             position = index,
@@ -1042,11 +1063,11 @@ fun LocalPlaylistSongs(
                                         icon = painterResource(R.drawable.alert)
                                     )
                                 }
-//                                Spacer(modifier = Modifier.height(5.dp))
-//                                IconInfo(
-//                                    title = formatAsTime(totalPlayTimes),
-//                                    icon = painterResource(R.drawable.time)
-//                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                IconInfo(
+                                    title = formatAsTime(totalPlayTimes),
+                                    icon = painterResource(R.drawable.time)
+                                )
                                 if (isRecommendationEnabled) {
                                     Spacer(modifier = Modifier.height(5.dp))
                                     IconInfo(
@@ -1490,13 +1511,7 @@ fun LocalPlaylistSongs(
                                                     }
                                                 },
                                                 onAddToPreferites = {
-                                                    if (!isNetworkConnected && isYtSyncEnabled()) {
-                                                        SmartMessage(
-                                                            appContext().resources.getString(R.string.no_connection),
-                                                            context = appContext(),
-                                                            type = PopupType.Error
-                                                        )
-                                                    } else if (!isYtSyncEnabled()) {
+                                                    if (!isYtSyncEnabled()) {
                                                         if (listMediaItems.isEmpty()) {
                                                             playlistSongs.forEachIndexed { index, song ->
                                                                 mediaItemToggleLike(song.asMediaItem)

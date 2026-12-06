@@ -45,8 +45,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "it.fast4x.riplay"
         targetSdk = 37
 
-        versionCode = 116
-        versionName = "0.8.8-rc.4"
+        versionCode = 121
+        versionName = "0.8.10-rc.1"
 
 
         // INIT ENVIRONMENT
@@ -417,6 +417,8 @@ dependencies {
     implementation(projects.lastfm)
     implementation(projects.listenbrainz)
     implementation(projects.simpmusiclyrics)
+    // AMLL TTML DB: lyrics TTML parola per parola (modulo JVM condiviso con il desktop)
+    implementation(projects.amlldb)
     implementation(projects.spotifymeta)
     implementation(projects.zoundhub)
     implementation(projects.relayserver)
@@ -425,8 +427,7 @@ dependencies {
     // (stessa porta, stesso token). SOLO versione FOSS (richiesta della
     // community Music Assistant): wiring in src/androidFoss/.../server/
     // BridgeIntegration.kt, stub in src/androidFull/.../server/
-    // MusicAssistantBridgeStub.kt. Nelle build full il modulo non e' nel
-    // classpath, come gia' avviene per chaquopy (fullImplementation).
+    // MusicAssistantBridgeStub.kt. Nelle build full il modulo non e' nel classpath.
     "fossImplementation"(projects.riplayBridge)
 
     implementation(libs.navigation)
@@ -522,7 +523,6 @@ dependencies {
     "fullImplementation"(libs.media3.ui)
     "fullImplementation"(libs.media3.cast)
     "fullImplementation"(projects.aypcast)
-    "fullImplementation"(projects.chaquopy)
 
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit"))
