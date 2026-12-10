@@ -1,0 +1,155 @@
+name: Theme submission to PR
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: theme-submission-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  create-pr:
+    if: startsWith(github.event.issue.title, '[THEME]') || contains(github.event.issue.labels.*.name, 'theme')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install JSON Schema validator
+        run: pip install jsonschema
+
+      - name: Build theme manifest and catalog
+        id: build
+        run: python tools/issue_to_theme_pr.py --root docs/themes
+
+      - name: Check existing pull request
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.build.outputs.branch }}
+        run: |
+          COUNT=$(gh pr list \
+            --repo "$GITHUB_REPOSITORY" \
+            --head "$BRANCH" \
+            --state open \
+            --json number \
+            --jq 'length')
+          if [ "$COUNT" -gt 0 ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create branch and commit
+        if: steps.existing.outputs.exists != 'true'
+        env:
+          BRANCH: ${{ steps.build.outputs.branch }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add docs/themes
+          if git diff --cached --quiet; then
+            echo "No generated changes to commit"
+          else
+            git commit -m "Add community theme from issue #${{ github.event.issue.number }}"
+          fi
+          # Branch is bot-owned: force-push keeps retries idempotent after a
+          # previous run created the branch but failed to open the PR.
+          git push --force origin "$BRANCH"
+
+      - name: Create pull request
+        if: steps.existing.outputs.exists != 'true'
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ steps.build.outputs.pr_title }}
+          BRANCH: ${{ steps.build.outputs.branch }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set +e
+          PR_OUTPUT=$(gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
+            --base "$BASE_BRANCH" \
+            --head "$BRANCH" \
+            --title "$PR_TITLE" \
+            --body "Automatic theme submission from #$ISSUE_NUMBER. The theme catalog workflow will validate this PR." 2>&1)
+          STATUS=$?
+          set -e
+
+          if [ "$STATUS" -eq 0 ]; then
+            echo "url=$PR_OUTPUT" >> "$GITHUB_OUTPUT"
+            echo "created=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::error::$PR_OUTPUT"
+          COMPARE_URL="https://github.com/$GITHUB_REPOSITORY/compare/$BASE_BRANCH...$BRANCH?expand=1"
+          echo "url=$COMPARE_URL" >> "$GITHUB_OUTPUT"
+          echo "created=false" >> "$GITHUB_OUTPUT"
+
+          if echo "$PR_OUTPUT" | grep -q "not permitted to create"; then
+            REASON="GitHub Actions is not allowed to create pull requests. A maintainer must enable **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests** and then re-run this workflow."
+          else
+            REASON="GitHub Actions could not create the pull request automatically."
+          fi
+
+          gh issue comment "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "The theme branch \`$BRANCH\` was created successfully, but the pull request was not opened.
+
+          $REASON
+
+          You can also open it manually: $COMPARE_URL
+
+          Error: \`$PR_OUTPUT\`"
+
+      - name: Comment on issue
+        if: success() && steps.existing.outputs.exists != 'true' && steps.pr.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "Thanks! I created a pull request for this theme: $PR_URL
+
+          The theme catalog validation workflow will run automatically. A maintainer will review it before merging."
+
+      - name: Comment existing pull request
+        if: steps.existing.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          BRANCH: ${{ steps.build.outputs.branch }}
+        run: |
+          PR_URL=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json url --jq '.[0].url')
+          gh issue comment "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "A pull request for this theme already exists: $PR_URL"
+
+      - name: Comment on failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -f theme-submission-error.txt ]; then
+            MESSAGE=$(cat theme-submission-error.txt)
+          else
+            MESSAGE="Automatic theme submission failed. Please check the manifest and the workflow logs."
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$MESSAGE"

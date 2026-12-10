@@ -173,6 +173,8 @@ import it.fast4x.riplay.utils.isAtLeastAndroid6
 import it.fast4x.riplay.utils.isAtLeastAndroid8
 import it.fast4x.riplay.utils.isValidHttpUrl
 import it.fast4x.riplay.utils.isValidIP
+import it.fast4x.riplay.utils.applyWebViewProxy
+import it.fast4x.riplay.utils.AuxiliaryWebViewRegistry
 import it.fast4x.riplay.utils.playNext
 import it.fast4x.riplay.utils.playPrevious
 import it.fast4x.riplay.utils.setDefaultPalette
@@ -226,7 +228,9 @@ import it.fast4x.riplay.extensions.appsettings.AppSettingsManager
 import it.fast4x.riplay.extensions.appsettings.models.AppSettings
 import it.fast4x.riplay.extensions.webdavlibrary.WebDavLibraryViewModel
 import it.fast4x.riplay.extensions.shazam.handleShazamShare
+import it.fast4x.riplay.extensions.qrcodeanalyzer.isThemeLink
 import it.fast4x.riplay.extensions.qrcodeanalyzer.qrCodeToAction
+import it.fast4x.riplay.extensions.qrcodeanalyzer.themeLinkToAction
 import it.fast4x.riplay.extensions.musicbrainz.viewmodels.AlbumInsightsViewModel
 import it.fast4x.riplay.extensions.musicbrainz.viewmodels.ArtistInsightsViewModel
 import it.fast4x.riplay.extensions.nsd.NsdDiscoveryManager
@@ -795,6 +799,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            // Proxy per le WebView (Login YouTube, player AYP, Discord, LastFM).
+            // L'override di androidx.webkit e' process-wide e non gestisce il DNS/DoH:
+            // replica solo il proxy (HTTP/HTTPS/SOCKS) impostato nelle preferenze.
+            LaunchedEffect(
+                appSettings.value.proxyEnabled,
+                appSettings.value.proxyHostname,
+                appSettings.value.proxyPort,
+                appSettings.value.proxyMode
+            ) {
+                applyWebViewProxy(
+                    proxyEnabled = appSettings.value.proxyEnabled,
+                    host = appSettings.value.proxyHostname,
+                    port = appSettings.value.proxyPort,
+                    mode = appSettings.value.proxyMode
+                )
+                // Applica subito il nuovo proxy alle WebView ausiliarie ancora aperte
+                // (login/Discord/LastFM). La WebView del player e' esclusa per design:
+                // ricaricarla interromperebbe la riproduzione.
+                AuxiliaryWebViewRegistry.reloadAll()
+            }
+
             // Istanzia il manager NSD
             val nsdDiscoveryManager = remember { NsdDiscoveryManager(this) }
             val scope = rememberCoroutineScope()
@@ -814,44 +839,71 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Launcher per la richiesta del permesso di runtime (Android 17+)
+            // Launcher per la richiesta del permesso di runtime (Android 17+).
+            // Usato da entrambi i tipi di cast che accedono alla LAN (NSD per RiTune,
+            // SSDP/socket per UPnP/DLNA).
             val permissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { isGranted ->
                 if (isGranted) {
-                    // Permesso concesso, avvia il discovery
-                    startNsdCollection()
+                    // Permesso concesso: solo RiTune deve avviare subito la raccolta
+                    // NSD, per UPnP la discovery parte all'apertura del selettore
+                    if (appSettings.value.castType == CastType.RITUNECAST) {
+                        startNsdCollection()
+                    }
                 } else {
                     // Permesso negato, resetta lo stato della UI per evitare loop o disattiva il cast
-                    GlobalSharedData.riTuneDevices.value = mutableListOf()
+                    when (appSettings.value.castType) {
+                        CastType.RITUNECAST -> GlobalSharedData.riTuneDevices.value = mutableListOf()
+                        CastType.UPNP -> GlobalSharedData.upnpDevices.value = emptyList()
+                        else -> Unit
+                    }
                     // Opzionale: rimetti appSettings.castType a CastType.NONE o mostra un avviso
                 }
             }
 
             // Gestione del ciclo di vita reattivo condizionale
             LaunchedEffect(appSettings.value.castType) {
-                if (appSettings.value.castType == CastType.RITUNECAST) {
-                    // Verifica se siamo su Android 17+ (API 37) o versioni successive
-                    if (Build.VERSION.SDK_INT >= 37) {
-                        val isGranted = ContextCompat.checkSelfPermission(
-                            this@MainActivity,
-                            localNetworkPermission
-                        ) == PackageManager.PERMISSION_GRANTED
+                when (appSettings.value.castType) {
+                    CastType.RITUNECAST -> {
+                        // Verifica se siamo su Android 17+ (API 37) o versioni successive
+                        if (Build.VERSION.SDK_INT >= 37) {
+                            val isGranted = ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                localNetworkPermission
+                            ) == PackageManager.PERMISSION_GRANTED
 
-                        if (isGranted) {
-                            // Abbiamo già il permesso, partiamo direttamente in silenzio
-                            startNsdCollection()
+                            if (isGranted) {
+                                // Abbiamo già il permesso, partiamo direttamente in silenzio
+                                startNsdCollection()
+                            } else {
+                                // Primo avvio o permesso revocato: chiedi il consenso all'utente
+                                permissionLauncher.launch(localNetworkPermission)
+                            }
                         } else {
-                            // Primo avvio o permesso revocato: chiedi il consenso all'utente
+                            // Versioni precedenti ad Android 17: mDNS è libero, partiamo subito senza prompt!
+                            startNsdCollection()
+                        }
+                    }
+
+                    CastType.UPNP -> {
+                        // Android 17+: anche SSDP e i socket verso la LAN richiedono il
+                        // permesso runtime. Lo chiediamo in anticipo: la discovery parte
+                        // quando l'utente apre il selettore UPnP/DLNA.
+                        val needsLocalNetworkPermission = Build.VERSION.SDK_INT >= 37 &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                localNetworkPermission
+                            ) != PackageManager.PERMISSION_GRANTED
+                        if (needsLocalNetworkPermission) {
                             permissionLauncher.launch(localNetworkPermission)
                         }
-                    } else {
-                        // Versioni precedenti ad Android 17: mDNS è libero, partiamo subito senza prompt!
-                        startNsdCollection()
                     }
-                } else {
-                    // Se l'utente cambia tipo di cast, svuota la lista in modo pulito
-                    GlobalSharedData.riTuneDevices.value = mutableListOf()
+
+                    else -> {
+                        // Se l'utente cambia tipo di cast, svuota la lista in modo pulito
+                        GlobalSharedData.riTuneDevices.value = mutableListOf()
+                    }
                 }
             }
 
@@ -900,6 +952,34 @@ class MainActivity : AppCompatActivity() {
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
                 backupManagerViewModel.performRestore(uri)
+            }
+
+            // Picker della cartella di auto backup: registrato qui (livello
+            // Activity) perche' la sheet degli Events puo' essere ricreata
+            // mentre il picker SAF e' aperto.
+            val autoBackupFolderLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(
+                            uri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        )
+                    }.onFailure {
+                        Timber.w(it, "MainActivity: unable to take persistable uri permission")
+                    }
+
+                    (application as MainApplication).appScopeIO.launch {
+                        runCatching {
+                            appSettingsManager.updateSettings { settings ->
+                                settings.copy(autoBackupFolder = uri.toString())
+                            }
+                        }.onFailure {
+                            Timber.e(it, "MainActivity: unable to save the auto backup folder")
+                        }
+                    }
+                }
             }
 
 //            try {
@@ -968,20 +1048,23 @@ class MainActivity : AppCompatActivity() {
             }
 
             Timber.d("MainActivity.setContent Environment variables cookie: ${Environment.cookie} visitorData: ${Environment.visitorData} dataSyncId: ${Environment.dataSyncId}")
-            val customDnsOverHttpsServer =
-                appSettings.value.customDnsOverHttpsServer
+            val dnsOverHttpsType = appSettings.value.dnsOverHttpsType
+            val customDnsOverHttpsServer = appSettings.value.customDnsOverHttpsServer
 
-            val customDnsIsOk = customDnsOverHttpsServer?.let { isValidHttpUrl(it) }
-            if (customDnsIsOk == false && appSettings.value.dnsOverHttpsType == DnsOverHttpsType.Custom)
-                SmartMessage(
-                    stringResource(R.string.custom_dns_is_invalid),
-                    PopupType.Error,
-                    context = this@MainActivity
-                )
+            LaunchedEffect(dnsOverHttpsType, customDnsOverHttpsServer) {
+                val customDnsIsOk = isValidHttpUrl(customDnsOverHttpsServer)
+                if (!customDnsIsOk && dnsOverHttpsType == DnsOverHttpsType.Custom) {
+                    SmartMessage(
+                        getString(R.string.custom_dns_is_invalid),
+                        PopupType.Error,
+                        context = this@MainActivity
+                    )
+                }
 
-            val customDnsUrl = if (customDnsIsOk == true) customDnsOverHttpsServer else null
-            Environment.customDnsToUse = customDnsUrl
-            Environment.dnsToUse = appSettings.value.dnsOverHttpsType.type
+                val customDnsUrl = if (customDnsIsOk) customDnsOverHttpsServer else null
+                Environment.customDnsToUse = customDnsUrl
+                Environment.dnsToUse = dnsOverHttpsType.type
+            }
 
             val pageId = appSettings.value.ytPageId
 
@@ -1364,6 +1447,13 @@ class MainActivity : AppCompatActivity() {
                                     LocalSelectedQueue provides selectedQueue,
                                     LocalAudioTagger provides audioTaggerViewModel,
                                     LocalBackupManager provides backupManagerViewModel,
+                                    LocalAutoBackupFolderPicker provides { initialFolderUri ->
+                                        autoBackupFolderLauncher.launch(
+                                            initialFolderUri
+                                                ?.takeIf { it.isNotBlank() }
+                                                ?.toUri()
+                                        )
+                                    },
                                     LocalOnDeviceViewModel provides onDeviceViewModel,
                                     //LocalCastSheetState provides castSheetState,
                                     LocalRiTuneSheetState provides castSheetState,
@@ -1769,6 +1859,11 @@ class MainActivity : AppCompatActivity() {
                 var uri = intentUriData ?: return@LaunchedEffect
 
                 Timber.d("MainActivity LaunchedEffect intentUriData uri = $uri scheme = ${uri.scheme}")
+
+                if (isThemeLink(uri.toString())) {
+                    themeLinkToAction(uri.toString())
+                    return@LaunchedEffect
+                }
 
                 if (uri.scheme == "riplay") {
                     val binder = snapshotFlow { binder }.filterNotNull().first()
@@ -2266,6 +2361,20 @@ val LocalSelectedQueue = staticCompositionLocalOf<Queues?> { error("No selected 
 val LocalAudioTagger = staticCompositionLocalOf<AudioTagViewModel> { error("No audio tagger provided") }
 
 val LocalBackupManager = staticCompositionLocalOf<BackupViewModel> { error("No backup manager provided") }
+
+/**
+ * Apre il picker SAF per scegliere la cartella dell'auto backup, opzionalmente
+ * partendo dalla cartella già selezionata (parametro: URI/path salvato o null).
+ *
+ * Registrato a livello di Activity (e non dentro la sheet degli Events): il
+ * picker porta l'app in background e la sheet puo' essere ricreata, facendo
+ * perdere il risultato se il launcher vive nella composizione della sheet.
+ */
+val LocalAutoBackupFolderPicker = staticCompositionLocalOf<(String?) -> Unit> {
+    { _ ->
+        Timber.e("LocalAutoBackupFolderPicker non fornito: picker cartella non disponibile")
+    }
+}
 
 val LocalOnDeviceViewModel = staticCompositionLocalOf<OnDeviceViewModel> { error("No on device view model provided") }
 

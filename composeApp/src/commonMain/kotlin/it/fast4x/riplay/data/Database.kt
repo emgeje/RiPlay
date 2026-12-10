@@ -79,6 +79,7 @@ import it.fast4x.riplay.extensions.rewind.data.SongsListenedCount
 import it.fast4x.riplay.enums.MusicVaultState
 import androidx.room.execSQL
 import androidx.room.useWriterConnection
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -995,6 +996,14 @@ interface Database {
     @RewriteQueriesToDropUnusedColumns
     fun songsEntityOnDevice(): Flow<List<SongEntity>>
 
+    /**
+     * Id di TUTTI i brani (online + local + webdav) in ordine di inserimento (ROWID).
+     * Usato dalla lista unificata di HomeSongs per calcolare in memoria una chiave
+     * "date added" uniforme tra le diverse sorgenti (ordinamento per data).
+     */
+    @Query("SELECT id FROM Song ORDER BY ROWID ASC")
+    suspend fun allSongIdsByRowId(): List<String>
+
     @Query("""
         SELECT DISTINCT Song.*, Format.contentLength, Album.title
         FROM Song 
@@ -1774,7 +1783,7 @@ interface Database {
             "LEFT JOIN SongPlaylistMap ON Song.id = SongPlaylistMap.songId " +
             "WHERE (Song.totalPlayTimeMs > 0 AND Song.likedAt > 0) OR SongPlaylistMap.playlistId IS NOT NULL " +
             ") " +
-            "ORDER BY A.bookmarkedAt ASC")
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) ASC")
     fun artistsInLibraryByRowIdAsc(): Flow<List<Artist>>
 
     @Query(
@@ -1810,7 +1819,7 @@ interface Database {
             "LEFT JOIN SongPlaylistMap ON Song.id = SongPlaylistMap.songId " +
             "WHERE (Song.totalPlayTimeMs > 0 AND Song.likedAt > 0) OR SongPlaylistMap.playlistId IS NOT NULL " +
             ") " +
-            "ORDER BY A.bookmarkedAt DESC")
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) DESC")
     fun artistsInLibraryByRowIdDesc(): Flow<List<Artist>>
 
     fun artistsInLibrary(sortBy: ArtistSortBy, sortOrder: SortOrder): Flow<List<Artist>> {
@@ -1827,23 +1836,23 @@ interface Database {
     }
 
     @Query("SELECT * FROM Artist A " +
-            "WHERE A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) " +
+            "WHERE A.name IS NOT NULL AND ( A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeArtist = 1 ) AND A.id NOT LIKE 'virtual::%' " +
             "ORDER BY A.name ASC")
     fun artistsWithSongsSavedByNameAsc(): Flow<List<Artist>>
 
     @Query("SELECT * FROM Artist A " +
-            "WHERE A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) " +
+            "WHERE A.name IS NOT NULL AND ( A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeArtist = 1 ) AND A.id NOT LIKE 'virtual::%' " +
             "ORDER BY A.name DESC")
     fun artistsWithSongsSavedByNameDesc(): Flow<List<Artist>>
 
     @Query("SELECT * FROM Artist A " +
-            "WHERE A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) " +
-            "ORDER BY A.bookmarkedAt ASC")
+            "WHERE A.name IS NOT NULL AND ( A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeArtist = 1 ) AND A.id NOT LIKE 'virtual::%' " +
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) ASC")
     fun artistsWithSongsSavedByRowIdAsc(): Flow<List<Artist>>
 
     @Query("SELECT * FROM Artist A " +
-            "WHERE A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) " +
-            "ORDER BY A.bookmarkedAt DESC")
+            "WHERE A.name IS NOT NULL AND ( A.id in ( SELECT DISTINCT artistId FROM SongArtistMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeArtist = 1 ) AND A.id NOT LIKE 'virtual::%' " +
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) DESC")
     fun artistsWithSongsSavedByRowIdDesc(): Flow<List<Artist>>
 
     fun artistsWithSongsSaved(sortBy: ArtistSortBy, sortOrder: SortOrder): Flow<List<Artist>> {
@@ -2093,7 +2102,7 @@ interface Database {
             "LEFT JOIN SongPlaylistMap ON Song.id = SongPlaylistMap.songId " +
             "WHERE (Song.totalPlayTimeMs > 0 AND Song.likedAt > 0) OR SongPlaylistMap.playlistId IS NOT NULL " +
             ") " +
-            "ORDER BY A.bookmarkedAt ASC")
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) ASC")
     fun albumsInLibraryByRowIdAsc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A WHERE A.isYoutubeAlbum = 1 AND  A.id in (" +
@@ -2102,7 +2111,7 @@ interface Database {
             "LEFT JOIN SongPlaylistMap ON Song.id = SongPlaylistMap.songId " +
             "WHERE (Song.totalPlayTimeMs > 0 AND Song.likedAt > 0) OR SongPlaylistMap.playlistId IS NOT NULL " +
             ") " +
-            "ORDER BY A.bookmarkedAt DESC")
+            "ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) DESC")
     fun albumsInLibraryByRowIdDesc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A WHERE A.isYoutubeAlbum = 1 AND  A.id in (" +
@@ -2176,65 +2185,65 @@ interface Database {
 
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.title COLLATE NOCASE ASC")
     fun albumsWithSongsSavedByTitleAsc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.title COLLATE NOCASE DESC")
     fun albumsWithSongsSavedByTitleDesc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.year ASC")
     fun albumsWithSongsSavedByYearAsc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.year DESC")
     fun albumsWithSongsSavedByYearDesc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
-            " ORDER BY A.bookmarkedAt ASC")
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
+            " ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) ASC")
     fun albumsWithSongsSavedByRowIdAsc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
-            " ORDER BY A.bookmarkedAt DESC")
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
+            " ORDER BY COALESCE(A.bookmarkedAt, A.timestamp) DESC")
     fun albumsWithSongsSavedByRowIdDesc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.authorsText COLLATE NOCASE ASC")
     fun albumsWithSongsSavedByArtistAsc(): Flow<List<Album>>
 
     @Query("SELECT * FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY A.authorsText COLLATE NOCASE DESC")
     fun albumsWithSongsSavedByArtistDesc(): Flow<List<Album>>
 
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT *, (SELECT COUNT(*) FROM SongAlbumMap WHERE albumId = A.id) as songCount  FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY songCount ASC")
     fun albumsWithSongsSavedBySongsCountAsc(): Flow<List<Album>>
 
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query("SELECT *, (SELECT COUNT(*) FROM SongAlbumMap WHERE albumId = A.id) as songCount  FROM Album A" +
-            " WHERE A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            " WHERE A.title IS NOT NULL AND ( A.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR A.bookmarkedAt IS NOT NULL OR A.isYoutubeAlbum = 1 ) " +
             " ORDER BY songCount DESC")
     fun albumsWithSongsSavedBySongsCountDesc(): Flow<List<Album>>
 
     @Query("SELECT *, (SELECT SUM(CAST(REPLACE(durationText, ':', '') AS INTEGER)) FROM Song JOIN SongAlbumMap ON Song.id = SongAlbumMap.songId WHERE SongAlbumMap.albumId = Album.id AND position IS NOT NULL) as totalDuration " +
-            "FROM Album WHERE Album.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            "FROM Album WHERE Album.title IS NOT NULL AND ( Album.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR Album.bookmarkedAt IS NOT NULL OR Album.isYoutubeAlbum = 1 ) " +
             "ORDER BY totalDuration ASC" )
     @RewriteQueriesToDropUnusedColumns
     fun albumsWithSongsSavedByTotalDurationAsc(): Flow<List<Album>>
 
     @Query("SELECT *, (SELECT SUM(CAST(REPLACE(durationText, ':', '') AS INTEGER)) FROM Song JOIN SongAlbumMap ON Song.id = SongAlbumMap.songId WHERE SongAlbumMap.albumId = Album.id AND position IS NOT NULL) as totalDuration " +
-            "FROM Album WHERE Album.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) " +
+            "FROM Album WHERE Album.title IS NOT NULL AND ( Album.id in ( SELECT DISTINCT albumId FROM SongAlbumMap ) OR Album.bookmarkedAt IS NOT NULL OR Album.isYoutubeAlbum = 1 ) " +
             "ORDER BY totalDuration DESC" )
     @RewriteQueriesToDropUnusedColumns
     fun albumsWithSongsSavedByTotalDurationDesc(): Flow<List<Album>>
@@ -3570,7 +3579,15 @@ interface Database {
      */
     fun asyncTransaction( block: suspend Database.() -> Unit ) =
         CoroutineScope(Dispatchers.IO).launch {
-            this@Database.block()
+            try {
+                this@Database.block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Un errore SQL (es. FOREIGN KEY constraint failed) non deve
+                // terminare il processo: viene loggato e l'operazione scartata.
+                println("Database.asyncTransaction error: ${e.stackTraceToString()}")
+            }
         }
 
 
@@ -3592,7 +3609,13 @@ interface Database {
      */
     fun asyncQuery( block: suspend Database.() -> Unit ) =
         CoroutineScope(Dispatchers.IO).launch {
-            this@Database.block()
+            try {
+                this@Database.block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                println("Database.asyncQuery error: ${e.stackTraceToString()}")
+            }
         }
 
     // Porting KMP Room 2.8: RawQuery(SupportSQLiteQuery) non è multipiattaforma,

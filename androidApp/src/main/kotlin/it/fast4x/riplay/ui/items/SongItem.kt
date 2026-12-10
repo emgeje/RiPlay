@@ -51,6 +51,7 @@ import it.fast4x.riplay.LocalPlayerServiceBinder
 import it.fast4x.riplay.LocalUnplayableTracks
 import it.fast4x.riplay.R
 import it.fast4x.riplay.commonutils.cleanPrefix
+import it.fast4x.riplay.enums.PopupType
 import it.fast4x.riplay.utils.colorPalette
 import it.fast4x.riplay.enums.ColorPaletteName
 import it.fast4x.riplay.data.models.Song
@@ -63,6 +64,7 @@ import it.fast4x.riplay.ui.components.themed.HeaderIconButton
 import it.fast4x.riplay.ui.components.themed.IconButton
 import it.fast4x.riplay.ui.components.themed.NowPlayingSongIndicator
 import it.fast4x.riplay.ui.components.themed.SmartMessage
+import it.fast4x.riplay.ui.components.themed.SongMatchingDialog
 import it.fast4x.riplay.ui.components.themed.TextPlaceholder
 import it.fast4x.riplay.ui.styling.LocalAppearance
 import it.fast4x.riplay.ui.styling.favoritesIcon
@@ -88,8 +90,12 @@ import it.fast4x.riplay.utils.isRelated
 import it.fast4x.riplay.utils.isSpotifyTrack
 import it.fast4x.riplay.utils.isWebDav
 import it.fast4x.riplay.utils.matchSong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
+import timber.log.Timber
 
 
 @UnstableApi
@@ -293,6 +299,10 @@ fun SongItem(
     val context = LocalContext.current
     val colorPalette = LocalAppearance.current.colorPalette
 
+    // Brano in formato Song: usato per il badge di provenienza e per il match manuale
+    val song = remember(mediaItem) { mediaItem.asSong }
+    var showMatchingDialog by remember(mediaItem.mediaId) { mutableStateOf(false) }
+
     // Stato "liked" con chiave stabile
     var likedAt by remember(mediaItem.mediaId) { mutableStateOf<Long?>(null) }
     LaunchedEffect(mediaItem.mediaId) {
@@ -332,6 +342,40 @@ fun SongItem(
 
     val shape = getRoundnessShape()
 
+    // Conversione automatica di una traccia esterna (Spotify/Deezer) in video YouTube:
+    // il tap mostra subito un feedback, il long press apre la scelta manuale del match.
+    val onMatchClick: () -> Unit = remember(mediaItem, context) {
+        {
+            SmartMessage(
+                context.resources.getString(R.string.song_match_started),
+                context = context
+            )
+            Dependencies.application.appScopeIO.launch {
+                val matched = try {
+                    matchSong(song = mediaItem.asSong)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.e(e, "SongItem: matchSong failed for ${mediaItem.mediaId}")
+                    false
+                }
+                withContext(Dispatchers.Main) {
+                    SmartMessage(
+                        context.resources.getString(
+                            if (matched) R.string.song_match_completed else R.string.song_match_failed
+                        ),
+                        type = if (matched) PopupType.Success else PopupType.Warning,
+                        context = context
+                    )
+                }
+            }
+        }
+    }
+
+    val onMatchLongClick = remember {
+        { showMatchingDialog = true }
+    }
+
     ItemContainer(
         alternative = false,
         thumbnailSizeDp = thumbnailSizeDp,
@@ -368,6 +412,21 @@ fun SongItem(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .absoluteOffset(8.dp, 0.dp)
+                )
+
+            // Badge di provenienza: il brano arriva da una playlist Spotify/Deezer ed e'
+            // ancora un segnaposto da convertire (nessun allarme: e' uno stato "in attesa")
+            if (song.isSpotifyTrack || song.isDeezerTrack)
+                IconButton(
+                    icon = if (song.isSpotifyTrack) R.drawable.logo_spotify else R.drawable.logo_deezer,
+                    color = colorPalette.text,
+                    enabled = true,
+                    onClick = noOp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(14.dp)
+                        .background(colorPalette.background1.copy(alpha = 0.75f), CircleShape)
+                        .padding(all = 2.dp)
                 )
         }
 
@@ -473,7 +532,6 @@ fun SongItem(
                         .size(20.dp)
                         .clipToBounds()
                 ) {
-                    val song = mediaItem.asSong
                     when {
                         isUnplayableTrack -> IconButton(
                             icon = R.drawable.music_off,
@@ -488,16 +546,13 @@ fun SongItem(
                             onClick = noOp,
                         )
                         song.isSpotifyTrack || song.isDeezerTrack -> IconButton(
-                            icon = R.drawable.alert,
+                            // Azione (non stato): converte il segnaposto in una traccia YouTube.
+                            // Tap = ricerca automatica, long press = scelta manuale del match.
+                            icon = R.drawable.sync,
                             color = colorPalette.accent,
                             enabled = true,
-                            onClick = {
-                                Dependencies.application.appScopeIO.launch {
-                                    matchSong(
-                                        song = mediaItem.asSong
-                                    )
-                                }
-                            },
+                            onClick = onMatchClick,
+                            onLongClick = onMatchLongClick,
                         )
                         song.isWebDav -> IconButton(
                             icon = R.drawable.cloud,
@@ -512,471 +567,16 @@ fun SongItem(
             }
         }
     }
-}
 
-/*
-@OptIn(ExperimentalFoundationApi::class, ExperimentalTextApi::class,
-    ExperimentalAnimationApi::class
-)
-@UnstableApi
-@ExperimentalSerializationApi
-@Composable
-fun SongItem(
-    thumbnailContent: @Composable BoxScope.() -> Unit,
-    thumbnailSizeDp: Dp,
-    modifier: Modifier = Modifier,
-    trailingContent: @Composable (() -> Unit)? = null,
-    isRecommended: Boolean = false,
-    mediaItem: MediaItem,
-) {
-
-    val title = mediaItem.mediaMetadata.title.toString()
-    val authors = mediaItem.mediaMetadata.artist.toString()
-    val duration = mediaItem.mediaMetadata.extras?.getString("durationText")
-
-    val playlistindicator by rememberPreference(playlistindicatorKey.key,false)
-    var songPlaylist: State<Int> = remember {
-        mutableIntStateOf(0)
-    }
-    val colorPaletteName by rememberPreference(colorPaletteNameKey.key, ColorPaletteName.Dynamic)
-
-    if (playlistindicator)
-        songPlaylist = Database.songUsedInPlaylistsAsFlow(mediaItem.mediaId).collectAsState(initial = 0)
-
-    val binder = LocalPlayerServiceBinder.current
-    val isNowPlaying = binder?.player?.isNowPlaying(mediaItem.mediaId)
-
-    val disableScrollingText by rememberPreference(disableScrollingTextKey.key, false)
-
-    val context = LocalContext.current
-    val colorPalette = LocalAppearance.current.colorPalette
-
-    ItemContainer(
-        alternative = false,
-        thumbnailSizeDp = thumbnailSizeDp,
-        modifier = modifier
-            .padding(end = 8.dp)
-            .clip(getRoundnessShape())
-            .applyIf(isNowPlaying == true) {
-                background(colorPalette.favoritesOverlay)
-            }
-    ) {
-        Box(
-            modifier = Modifier
-                .size(thumbnailSizeDp)
-        ) {
-            thumbnailContent()
-
-
-            var likedAt by remember {
-                mutableStateOf<Long?>(null)
-            }
-            LaunchedEffect(Unit, mediaItem.mediaId) {
-                Database.likedAt(mediaItem.mediaId).collect { likedAt = it }
-            }
-            if (likedAt != null)
-                HeaderIconButton(
-                    onClick = {},
-                    icon = getLikeState(mediaItem.mediaId),
-                    color = colorPalette().favoritesIcon,
-                    iconSize = 12.dp,
-                    modifier = Modifier
-                        //.padding(start = 4.dp)
-                        .align(Alignment.BottomStart)
-                        .absoluteOffset(-8.dp, 0.dp)
-
-                )
-            if (mediaItem.isVideo)
-                HeaderIconButton(
-                    onClick = {},
-                    icon = R.drawable.video,
-                    color = colorPalette().favoritesIcon,
-                    iconSize = 12.dp,
-                    modifier = Modifier
-                        //.padding(start = 4.dp)
-                        .align(Alignment.BottomEnd)
-                        .absoluteOffset(8.dp, 0.dp)
-
-                )
-            /*
-            if (totalPlayTimeMs != null) {
-                if (totalPlayTimeMs <= 0 ) {
-                    HeaderIconButton(
-                        onClick = {},
-                        icon = R.drawable.noteslashed,
-                        color = colorPalette().favoritesIcon,
-                        iconSize = 12.dp,
-                        modifier = Modifier
-                            .padding(start = 4.dp)
-                            .align(Alignment.BottomStart)
-                    )
-                }
-            }
-             */
-
-            /*
-            BasicText(
-                text = totalPlayTimeMs.toString() ?: "",
-                style = typography().xs.semiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(all = 16.dp)
-            )
-             */
-        }
-
-        ItemInfoContainer {
-            trailingContent?.let {
-                val menuState = LocalGlobalSheetState.current
-                val navController = rememberNavController()
-                val binder = LocalPlayerServiceBinder.current
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isRecommended)
-                        IconButton(
-                            icon = R.drawable.smart_shuffle,
-                            color = colorPalette().accent,
-                            enabled = true,
-                            onClick = {},
-                            modifier = Modifier
-                                .size(18.dp)
-                        )
-
-                    if (mediaItem.isRelated)
-                        IconButton(
-                            icon = R.drawable.circle_arrow,
-                            color = colorPalette().accent,
-                            enabled = true,
-                            onClick = {},
-                            modifier = Modifier
-                                .size(14.dp)
-                        )
-
-
-                    if (playlistindicator && (songPlaylist.value > 0)) {
-                        IconButton(
-                            icon = R.drawable.add_in_playlist,
-                            color = if (colorPaletteName == ColorPaletteName.PureBlack) Color.Black else colorPalette().text,
-                            enabled = true,
-                            onClick = {},
-                            modifier = Modifier
-                                .size(14.dp)
-                                .background(colorPalette().accent, CircleShape)
-                                .padding(all = 3.dp)
-                                .combinedClickable(onClick = {
-                                    menuState.display {
-                                        if (binder != null) {
-                                            AddToPlaylistPlayerMenu(
-                                                navController = navController,
-                                                onDismiss = {
-                                                    menuState.hide()
-//                                                    Database.asyncTransaction {
-//                                                        songPlaylist = songUsedInPlaylists(mediaItem.mediaId)
-//                                                    }
-                                                },
-                                                mediaItem = mediaItem,
-                                                binder = binder,
-                                                onClosePlayer = {},
-                                            )
-                                        }
-                                    }
-                                }, onLongClick = {
-                                    SmartMessage(
-                                        context.resources.getString(R.string.playlistindicatorinfo2),
-                                        context = context
-                                    )
-                                })
-                        )
-                        Spacer(modifier = Modifier.padding(horizontal = 3.dp))
-                    }
-
-                    if ( mediaItem.isExplicit )
-                        IconButton(
-                            icon = R.drawable.explicit,
-                            color = colorPalette().text,
-                            enabled = true,
-                            onClick = {},
-                            modifier = Modifier
-                                .size(18.dp)
-                        )
-
-                    BasicText(
-                        text = cleanPrefix(title),
-                        style = typography().xs.semiBold,
-                        /*
-                        style = TextStyle(
-                            color = if (isRecommended) colorPalette().accent else colorPalette().text,
-                            fontStyle = typography().xs.semiBold.fontStyle,
-                            fontSize = typography().xs.semiBold.fontSize
-                        ),
-                         */
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .applyIf(!disableScrollingText) { basicMarquee(iterations = Int.MAX_VALUE) }
-                    )
-
-                    /*
-                    if (playlistindicator && (songPlaylist > 0)) {
-                        IconButton(
-                            icon = R.drawable.add_in_playlist,
-                            color = colorPalette().text,
-                            enabled = true,
-                            onClick = {},
-                            modifier = Modifier
-                                .size(18.dp)
-                                .background(colorPalette().accent, CircleShape)
-                                .padding(all = 3.dp)
-                                .combinedClickable(onClick = {}, onLongClick = {
-                                    SmartMessage(context.resources.getString(R.string.playlistindicatorinfo2), context = context)
-                                })
-                        )
-                    }
-                     */
-
-                    it()
-                }
-            } ?: Row(verticalAlignment = Alignment.CenterVertically) {
-                val menuState = LocalGlobalSheetState.current
-                val navController = rememberNavController()
-                val binder = LocalPlayerServiceBinder.current
-
-                if (isRecommended)
-                    IconButton(
-                        icon = R.drawable.smart_shuffle,
-                        color = colorPalette().accent,
-                        enabled = true,
-                        onClick = {},
-                        modifier = Modifier
-                            .size(18.dp)
-                    )
-
-                if (mediaItem.isRelated)
-                    IconButton(
-                        icon = R.drawable.circle_arrow,
-                        color = colorPalette().accent,
-                        enabled = true,
-                        onClick = {},
-                        modifier = Modifier
-                            .size(14.dp)
-                    )
-
-                if ( mediaItem.isExplicit )
-                    IconButton(
-                        icon = R.drawable.explicit,
-                        color = colorPalette().text,
-                        enabled = true,
-                        onClick = {},
-                        modifier = Modifier
-                            .size(18.dp)
-                    )
-                BasicText(
-                    text = cleanPrefix(title),
-                    style = typography().xs.semiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .applyIf(!disableScrollingText) { basicMarquee(iterations = Int.MAX_VALUE) }
-                        .weight(1f)
-                )
-                if (playlistindicator && (songPlaylist.value > 0)) {
-                    IconButton(
-                        icon = R.drawable.add_in_playlist,
-                        color = if (colorPaletteName == ColorPaletteName.PureBlack) Color.Black else colorPalette().text,
-                        enabled = true,
-                        onClick = {},
-                        modifier = Modifier
-                            .size(18.dp)
-                            .background(colorPalette().accent, CircleShape)
-                            .padding(all = 3.dp)
-                            .combinedClickable(onClick = {
-                                menuState.display {
-                                    if (binder != null) {
-                                        AddToPlaylistPlayerMenu(
-                                            navController = navController,
-                                            onDismiss = {
-                                                menuState.hide()
-//                                                Database.asyncTransaction {
-//                                                    songPlaylist = songUsedInPlaylists(mediaItem.mediaId)
-//                                                }
-                                            },
-                                            mediaItem = mediaItem,
-                                            binder = binder,
-                                            onClosePlayer = {},
-                                        )
-                                    }
-                                }
-                            }, onLongClick = {
-                                SmartMessage(
-                                    context.resources.getString(R.string.playlistindicatorinfo2),
-                                    context = context
-                                )
-                            })
-                    )
-                }
-            }
-
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-
-                BasicText(
-                    text = authors,
-                    style = typography().xs.semiBold.secondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip,
-                    modifier = Modifier
-                        //.weight(1f)
-                        .fillMaxWidth(.6f)
-                        .weight(1f)
-                        .applyIf(!disableScrollingText) { basicMarquee(iterations = Int.MAX_VALUE) }
-                )
-
-                duration?.let {
-                    BasicText(
-                        text = duration,
-                        style = typography().xxs.secondary.medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .padding(top = 4.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-
-                /*
-                var localSong by remember {
-                    mutableStateOf<Song?>(null)
-                }
-                LaunchedEffect(mediaItem.mediaId) {
-                    if (!mediaItem.isLocal)
-                        Database.songOnDevice(mediaItem.mediaId).collect { localSong = it }
-                }
-
-                //Timber.d("localMediaId: ${localSong?.mediaId}")
-
-                if (mediaItem.isLocal || localSong?.mediaId != null)
-                    IconButton(
-                        onClick = {
-                            localSong?.let { binder?.player?.forcePlay(it.asMediaItem, true) }
-                        },
-                        icon = R.drawable.folder,
-                        color = if(mediaItem.isLocal) colorPalette().text else colorPalette().accent,
-                        modifier = Modifier
-                            .size(20.dp)
-                    )
-                 */
-
-                MusicVaultButton(mediaItem.asSong)
-
-            }
-        }
-    }
-}
-
- */
-
-
-@Composable
-fun SongItemPlaceholder(
-    thumbnailSizeDp: Dp,
-    modifier: Modifier = Modifier
-) {
-    ItemContainer(
-        alternative = false,
-        thumbnailSizeDp =thumbnailSizeDp,
-        modifier = modifier
-    ) {
-        Spacer(
-            modifier = Modifier
-                .background(color = colorPalette().shimmer, shape = thumbnailShape())
-                .size(thumbnailSizeDp)
+    // Scelta manuale del brano YouTube da associare al segnaposto Spotify/Deezer.
+    // Viene aperto dal long press sull'icona di conversione.
+    if (showMatchingDialog) {
+        SongMatchingDialog(
+            songToRematch = song,
+            playlistId = -1L,
+            position = -1,
+            playlist = null,
+            onDismiss = { showMatchingDialog = false }
         )
-
-        ItemInfoContainer {
-            TextPlaceholder()
-            TextPlaceholder()
-        }
-    }
-}
-
-/**
- * New component is more resemble to the final
- * SongItem that's currently being used.
- */
-@Composable
-fun SongItemPlaceholder( thumbnailSizeDp: Dp ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy( 12.dp ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(
-                vertical = 8.dp,
-                horizontal = 16.dp
-            )
-    ) {
-        Box(
-            Modifier
-                .size(thumbnailSizeDp)
-                .clip(getRoundnessShape())
-                .shimmerEffect()
-        )
-
-        Column(
-            horizontalAlignment = Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth( .7f )
-            ) {
-                BasicText(
-                    text = "",
-                    style = typography().xs.semiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .shimmerEffect()
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box( Modifier
-                    .weight(1f)
-                    .fillMaxWidth() ) {
-                    BasicText(
-                        text = "",
-                        style = typography().xs.semiBold.secondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Clip,
-                        modifier = Modifier
-                            .fillMaxWidth(.3f)
-                            .shimmerEffect()
-                    )
-                }
-
-                BasicText(
-                    text = "0:00",
-                    style = typography().xxs.secondary.medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding( top = 4.dp )
-                )
-
-                Spacer(modifier = Modifier.padding( horizontal = 4.dp ))
-
-                IconButton(
-                    onClick = {},
-                    icon = R.drawable.download,
-                    color = colorPalette().textDisabled,
-                    modifier = Modifier.size( 20.dp ),
-                    enabled = false
-                )
-            }
-        }
     }
 }

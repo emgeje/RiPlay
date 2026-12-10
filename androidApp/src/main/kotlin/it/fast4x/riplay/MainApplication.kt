@@ -17,9 +17,11 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import it.fast4x.environment.Environment
 import it.fast4x.riplay.data.registerAndroidDatabase
 import it.fast4x.riplay.data.Database
 import it.fast4x.riplay.enums.CoilDiskCacheMaxSize
+import it.fast4x.riplay.enums.DnsOverHttpsType
 import it.fast4x.riplay.extensions.appforegroundtracker.AppForegroundTracker
 import it.fast4x.riplay.extensions.appviewmodel.AppViewModel
 import it.fast4x.riplay.extensions.appviewmodel.models.NetworkConnectivity
@@ -42,6 +44,7 @@ import it.fast4x.riplay.extensions.musicbrainz.MusicBrainz
 import it.fast4x.riplay.extensions.musicbrainz.workers.WorkScheduler
 import it.fast4x.riplay.extensions.musicbrainz.workers.WorkerDependencies
 import it.fast4x.riplay.musicvault.initializeMusicVault
+import it.fast4x.riplay.plugins.isMusicVaultFeatureAvailable
 import it.fast4x.riplay.server.installAndroidMusicAssistantBridge
 import it.fast4x.riplay.server.installAndroidRelayServer
 import it.fast4x.riplay.services.playback.PlayerService
@@ -49,6 +52,8 @@ import it.fast4x.riplay.extensions.scheduled.workers.YouTubeSyncWorker
 import it.fast4x.riplay.utils.InitializeEnvironment
 import it.fast4x.riplay.utils.YouTubeSyncQueue
 import it.fast4x.riplay.utils.isTVDevice
+import it.fast4x.riplay.utils.isValidHttpUrl
+import it.fast4x.riplay.utils.applyWebViewProxy
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +159,44 @@ class MainApplication : Application(), ImageLoaderFactory {
             appearanceSettingsManager.initialize()
         }
 
+        Environment.onDnsFallback = { previousDns, hostname, cause ->
+            Timber.w(
+                cause,
+                "MainApplication DoH ($previousDns) failed for $hostname; falling back to system DNS"
+            )
+            appScopeIO.launch {
+                runCatching {
+                    val currentSettings = appSettingsManager.activeSettings.value
+                    if (currentSettings.dnsOverHttpsType != DnsOverHttpsType.None) {
+                        appSettingsManager.updateSettings(
+                            currentSettings.copy(dnsOverHttpsType = DnsOverHttpsType.None)
+                        )
+                    }
+                }.onFailure {
+                    Timber.e(it, "MainApplication failed to persist DNS fallback to None")
+                }
+            }
+        }
+        val initialSettings = appSettingsManager.activeSettings.value
+        val initialCustomDns = initialSettings.customDnsOverHttpsServer
+            .takeIf { isValidHttpUrl(it) }
+        Environment.customDnsToUse = initialCustomDns
+        Environment.dnsToUse = initialSettings.dnsOverHttpsType.type
+
+        // Proxy per le WebView impostato il prima possibile (process-wide, via androidx.webkit).
+        // Le WebView (player AYP, login YouTube, ecc.) vengono create piu' tardi: applicarlo
+        // qui garantisce che il proxy sia gia' attivo al primo caricamento.
+        runCatching {
+            applyWebViewProxy(
+                proxyEnabled = initialSettings.proxyEnabled,
+                host = initialSettings.proxyHostname,
+                port = initialSettings.proxyPort,
+                mode = initialSettings.proxyMode
+            )
+        }.onFailure {
+            Timber.e(it, "MainApplication applyWebViewProxy failed")
+        }
+
         /***** CRASH LOG ALWAYS ENABLED *****/
         val logDir = getLogDir()
         Thread.setDefaultUncaughtExceptionHandler(CrashReporter(logDir.absolutePath))
@@ -199,7 +242,7 @@ class MainApplication : Application(), ImageLoaderFactory {
         runCatching { AppUpdateTracker.onProcessStart(this) }
             .onFailure { Timber.e("MainApplication AppUpdateTracker.onProcessStart failed: $it") }
 
-        if (BuildConfig.FLAVOR == "full") {
+        if (isMusicVaultFeatureAvailable()) {
             initializeMusicVault(appScopeIO, this@MainApplication)
         }
 

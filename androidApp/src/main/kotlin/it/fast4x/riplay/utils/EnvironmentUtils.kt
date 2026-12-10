@@ -1,6 +1,7 @@
 package it.fast4x.riplay.utils
 
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
@@ -347,7 +348,7 @@ suspend fun Result<LibraryPage?>.completed(): Result<LibraryPage> = runCatching 
 
 @ExperimentalSerializationApi
 @OptIn(UnstableApi::class)
-suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, playlist : Playlist? = null) {
+suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, playlist : Playlist? = null): Boolean {
 
     Timber.d("matchSong called: song = $song playlistId = $playlistId position = $position playlist = $playlist")
 
@@ -455,6 +456,10 @@ suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, 
 
     Timber.d("matchSong: $matchedIndex $matchedSong $matchedSongId $artistNameString $realAlbumId $artistPairs")
 
+    // Esito della ricerca: viene restituito al chiamante prima di avviare la
+    // transazione asincrona, cosi' la ui puo' mostrare un feedback reale.
+    val matchedFound = matchedIndex != -1 && matchedSong != null && matchedSongId != null
+
     Database.asyncTransaction {
         try {
             if (matchedIndex != -1 && matchedSong != null && matchedSongId != null) {
@@ -470,7 +475,7 @@ suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, 
                 //    quindi qui il padre è GARANTITO in ogni caso.
                 val matchedSongData = matchedSong.asSong.let { s ->
                     s.copy(
-                        // stessa gestione del prefisso EXPLICIT fatta da Database.insert(mediaItem)
+                        // stessa gestione del prefisso EXPLICIT fatta da Database.insertMediaItem(mediaItem)
                         title = if (!s.title.startsWith(EXPLICIT_PREFIX, true) && matchedSong.explicit)
                             EXPLICIT_PREFIX + s.title else s.title,
                         isAudioOnly = if (matchedSong.isAudioOnly) 1 else 0
@@ -631,6 +636,8 @@ suspend fun matchSong(song: Song, playlistId : Long = -1L, position : Int = -1, 
             Timber.e(e, "matchSongInPlaylist: db write failed for song ${song.id} (playlist $playlistId)")
         }
     }
+
+    return matchedFound
 }
 
 /**
@@ -784,7 +791,7 @@ suspend fun addSongToYtPlaylist(localPlaylistId: Long, position: Int, ytplaylist
         // nella playlist, indipendentemente dallo stato della rete.
         Database.asyncTransaction {
             if (songExist(mediaItem.mediaId) == 0) {
-                Database.insert(mediaItem)
+                Database.insertMediaItem(mediaItem)
             }
             insert(
                 SongPlaylistMap(
@@ -868,7 +875,7 @@ suspend fun addToOnlineLikedSong(mediaItem: MediaItem){
         // Applico subito in locale: la UI resta coerente anche offline.
         Database.asyncTransaction {
             if (songExist(mediaItem.mediaId) == 0) {
-                Database.insert(mediaItem)
+                Database.insertMediaItem(mediaItem)
             }
             like(mediaItem.mediaId, System.currentTimeMillis())
         }
@@ -934,7 +941,7 @@ suspend fun removeFromOnlineLikedSong(mediaItem: MediaItem){
         // Rimozione esplicita del like: in locale la applico sempre.
         Database.asyncTransaction {
             if(songExist(mediaItem.mediaId) == 0){
-                Database.insert(mediaItem)
+                Database.insertMediaItem(mediaItem)
             }
             like(mediaItem.mediaId, null)
         }

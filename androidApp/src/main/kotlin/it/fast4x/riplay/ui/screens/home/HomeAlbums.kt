@@ -7,21 +7,14 @@ import it.fast4x.riplay.data.textId
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
 import android.annotation.SuppressLint
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,11 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
+import it.fast4x.riplay.enums.PopupType
+import it.fast4x.riplay.ui.components.themed.SmartMessage
+import it.fast4x.riplay.utils.LOCAL_KEY_PREFIX
+import it.fast4x.riplay.utils.appContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
@@ -83,7 +80,6 @@ import it.fast4x.riplay.enums.UiType
 import it.fast4x.riplay.data.models.Album
 import it.fast4x.riplay.data.models.Song
 import it.fast4x.riplay.data.models.SongPlaylistMap
-import it.fast4x.riplay.ui.components.ButtonsRow
 import it.fast4x.riplay.ui.components.LocalGlobalSheetState
 import it.fast4x.riplay.ui.components.themed.AlbumsItemMenu
 import it.fast4x.riplay.ui.components.themed.FloatingActionsContainerWithScrollToTop
@@ -116,9 +112,11 @@ import it.fast4x.riplay.ui.screens.settings.isYtSyncEnabled
 import it.fast4x.riplay.utils.addToYtPlaylist
 import it.fast4x.riplay.ui.components.themed.EnumsMenu
 import it.fast4x.riplay.ui.components.themed.HeaderIconButton
+import it.fast4x.riplay.ui.components.themed.ChoiceMenu
+import it.fast4x.riplay.ui.components.themed.ChoiceOption
+import it.fast4x.riplay.ui.components.themed.ControlChip
 import it.fast4x.riplay.ui.components.themed.rememberZoundHubAiFiltered
 import it.fast4x.riplay.utils.LazyListContainer
-import it.fast4x.riplay.utils.getRoundnessShape
 import it.fast4x.riplay.utils.importYTMLikedAlbums
 import it.fast4x.riplay.utils.insertOrUpdateBlacklist
 import it.fast4x.riplay.utils.typography
@@ -197,9 +195,9 @@ fun HomeAlbums(
 
     val isNetworkConnected = rememberIsNetworkConnected()
 
-    val buttonsList = AlbumsType.entries.map { it to it.textName }.filter {
-        if (isNetworkConnected) true else it.first.availableWhenOffline
-    }
+    // Mostra sempre tutte le tipologie, anche offline: gli elementi online restano
+    // visibili ma disattivati, quindi "All" (e Favorites/Library) deve restare selezionabile.
+    val buttonsList = AlbumsType.entries.map { it to it.textName }
     val coroutineScope = rememberCoroutineScope()
 
     val sortBy = appSettings.albumSortBy
@@ -210,17 +208,9 @@ fun HomeAlbums(
     )
 
     LaunchedEffect(isNetworkConnected, sortBy, sortOrder, albumType) {
-        // Determina il tipo effettivo per questo ciclo di raccolta dati
-        val targetAlbumType = if (!isNetworkConnected && albumType !in listOf(AlbumsType.OnDevice)) {
-            AlbumsType.OnDevice
-        } else {
-            albumType
-        }
-
-        // Se necessario, aggiorna lo stato esterno (opzionale, a seconda di come gestisci l'UI)
-        // if (albumType != targetAlbumType) albumType = targetAlbumType
-
-        when (targetAlbumType) {
+        // Il tipo scelto viene sempre mostrato. Offline gli album online restano
+        // visibili ma disattivati (alpha ridotta + click bloccato).
+        when (albumType) {
             AlbumsType.Favorites -> Database.albums(sortBy, sortOrder).collect { items = it }
             AlbumsType.Library -> Database.albumsInLibrary(sortBy, sortOrder).collect { items = it.filter { it.isYoutubeAlbum } }
             AlbumsType.OnDevice -> Database.albumsOnDevice(sortBy, sortOrder).collect { items = it }
@@ -255,17 +245,19 @@ fun HomeAlbums(
 
     fun refresh() {
         if (refreshing) return
-        refreshScope.launch(Dispatchers.IO) {
+        refreshScope.launch {
             refreshing = true
-            justSynced = false
-            delay(500)
+            withContext(Dispatchers.IO) { importYTMLikedAlbums() }
+            justSynced = true
             refreshing = false
         }
     }
 
     LaunchedEffect(Unit, justSynced) {
-        if (!justSynced && importYTMLikedAlbums())
+        if (!justSynced) {
+            withContext(Dispatchers.IO) { importYTMLikedAlbums() }
             justSynced = true
+        }
     }
 
     val sortMenu: @Composable () -> Unit = {
@@ -312,107 +304,54 @@ fun HomeAlbums(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        ButtonsRow(
-                            buttons = buttonsList,
-                            currentValue = albumType,
-                            onValueUpdate = {
-                                coroutineScope.launch {
-                                    appSettingsManager.updateSettings(
-                                        appSettingsManager.activeSettings.value.copy(albumType = it)
-                                    )
+                    Spacer(modifier = Modifier.weight(1f))
 
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(4.dp))
-
-                    // SORT CONTROLS
-                    var isSortExpanded by remember { mutableStateOf(false) }
-
-                    // Timer per auto-chiusura dopo 3 secondi di inattività
-                    LaunchedEffect(isSortExpanded) {
-                        if (isSortExpanded) {
-                            delay(3000)
-                            isSortExpanded = false
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            // Animazione della larghezza quando si espande/contrae
-                            .animateContentSize(animationSpec = tween(durationMillis = 300))
-                            .clip(getRoundnessShape())
-                            .background(colorPalette().background1.copy(alpha = 0.5f))
-                            .clickable {
-                                // Se è espanso -> Apre il menu ordinamento
-                                // Se è chiuso -> Espande il chip
-                                if (isSortExpanded) {
-                                    menuState.display { sortMenu() }
-                                } else {
-                                    isSortExpanded = true
-                                }
+                    // Filtra per (tipo)
+                    ControlChip(
+                        iconId = R.drawable.music_album,
+                        label = albumType.textName,
+                        onClick = {
+                            menuState.display {
+                                ChoiceMenu(
+                                    title = stringResource(R.string.filter_by),
+                                    selected = albumType,
+                                    options = buttonsList.map { (type, label) -> ChoiceOption(type, label, type.iconRes) },
+                                    onDismiss = menuState::hide,
+                                    onSelect = {
+                                        coroutineScope.launch {
+                                            appSettingsManager.updateSettings(
+                                                appSettingsManager.activeSettings.value.copy(albumType = it)
+                                            )
+                                        }
+                                    }
+                                )
                             }
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    ) {
-                        // TESTO dell'ordinamento (Animato)
-                        AnimatedVisibility(
-                            visible = isSortExpanded,
-                            enter = fadeIn(tween(200)) + expandHorizontally(expandFrom = Alignment.Start),
-                            exit = fadeOut(tween(200)) + shrinkHorizontally(shrinkTowards = Alignment.Start)
-                        ) {
-                            Text(
-                                text = stringResource(sortBy.textId),
-                                style = typography().xs,
-                                color = colorPalette().textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(end = 4.dp)
-                            )
                         }
+                    )
 
-                        Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                        HeaderIconButton(
-                            icon = R.drawable.arrow_up,
-                            color = colorPalette().text,
-                            onClick = {
-                                // Cliccando la freccia:
-                                // Se espanso -> Inverte ordine (e resetta timer)
-                                // Se chiuso -> Espande il chip
-                                if (isSortExpanded) {
+                    // Ordinamento
+                    ControlChip(
+                        iconId = R.drawable.sort,
+                        label = stringResource(sortBy.textId),
+                        onClick = { menuState.display { sortMenu() } },
+                        trailing = {
+                            HeaderIconButton(
+                                icon = R.drawable.arrow_up,
+                                color = colorPalette().text,
+                                onClick = {
                                     coroutineScope.launch {
                                         appSettingsManager.updateSettings(
                                             appSettingsManager.activeSettings.value.copy(albumSortOrder = !sortOrder)
                                         )
                                     }
-                                } else {
-                                    isSortExpanded = true
-                                }
-                            },
-                            onLongClick = { menuState.display { sortMenu() } },
-                            modifier = Modifier
-                                //.size(20.dp)
-                                .graphicsLayer { rotationZ = sortOrderIconRotation }
-//                                .combinedClickable(
-//                                    onClick = {
-//                                        // Cliccando la freccia:
-//                                        // Se espanso -> Inverte ordine (e resetta timer)
-//                                        // Se chiuso -> Espande il chip
-//                                        if (isSortExpanded) {
-//                                            sortOrder = if (sortOrder == SortOrder.Ascending) SortOrder.Descending else SortOrder.Ascending
-//                                        } else {
-//                                            isSortExpanded = true
-//                                        }
-//                                    },
-//                                    onLongClick = { menuState.display { sortMenu() } }
-//                                )
-                        )
-                    }
+                                },
+                                onLongClick = { menuState.display { sortMenu() } },
+                                modifier = Modifier.graphicsLayer { rotationZ = sortOrderIconRotation }
+                            )
+                        }
+                    )
                 }
 
                 // 3. Toolbar
@@ -521,6 +460,7 @@ fun HomeAlbums(
                                         thumbnailSizeDp = itemSize.size.dp,
                                         thumbnailSizePx = itemSize.size.px,
                                         modifier = Modifier
+                                            .alpha(if (isNetworkConnected || album.id.startsWith(LOCAL_KEY_PREFIX)) 1f else 0.45f)
                                             .animateItem( // Animazione Aggiunta
                                                 fadeInSpec = tween(durationMillis = 200),
                                                 fadeOutSpec = tween(durationMillis = 200),
@@ -611,8 +551,12 @@ fun HomeAlbums(
                                                     }
                                                 },
                                                 onClick = {
-                                                    search.onItemSelected()
-                                                    onAlbumClick(album)
+                                                    if (isNetworkConnected || album.id.startsWith(LOCAL_KEY_PREFIX)) {
+                                                        search.onItemSelected()
+                                                        onAlbumClick(album)
+                                                    } else {
+                                                        SmartMessage(appContext().resources.getString(R.string.no_connection), context = appContext(), type = PopupType.Error)
+                                                    }
                                                 }
                                             )
                                             .clip(thumbnailShape()),
@@ -700,6 +644,7 @@ fun HomeAlbums(
                                         thumbnailSizeDp = itemSize.size.dp,
                                         thumbnailSizePx = itemSize.size.px,
                                         modifier = Modifier
+                                            .alpha(if (isNetworkConnected || album.id.startsWith(LOCAL_KEY_PREFIX)) 1f else 0.45f)
                                             .animateItem( // Animazione Aggiunta
                                                 fadeInSpec = tween(durationMillis = 200),
                                                 fadeOutSpec = tween(durationMillis = 200),
@@ -791,8 +736,12 @@ fun HomeAlbums(
                                                     }
                                                 },
                                                 onClick = {
-                                                    search.onItemSelected()
-                                                    onAlbumClick(album)
+                                                    if (isNetworkConnected || album.id.startsWith(LOCAL_KEY_PREFIX)) {
+                                                        search.onItemSelected()
+                                                        onAlbumClick(album)
+                                                    } else {
+                                                        SmartMessage(appContext().resources.getString(R.string.no_connection), context = appContext(), type = PopupType.Error)
+                                                    }
                                                 }
                                             )
                                             .clip(thumbnailShape()),

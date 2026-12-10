@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,13 +54,11 @@ import it.fast4x.riplay.utils.colorPalette
 import it.fast4x.riplay.enums.AudioVisualizerStyle
 import it.fast4x.riplay.enums.PopupType
 import it.fast4x.riplay.extensions.appearancesettings.AppearancePreferences
-import it.fast4x.riplay.extensions.appearancesettings.ui.AppearancePresetDialogHost
 import it.fast4x.riplay.extensions.appearancesettings.models.AppearanceSettings
 import it.fast4x.riplay.extensions.appearancesettings.utils.fromShareString
 import it.fast4x.riplay.ui.components.themed.Search
 import it.fast4x.riplay.ui.components.themed.InputTextDialog
 import it.fast4x.riplay.utils.RestartActivity
-import it.fast4x.riplay.ui.components.CustomModalBottomSheet
 import it.fast4x.riplay.utils.LazyListContainer
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -199,7 +196,6 @@ fun PlayerSettings(
     val wallpaperType = appSettings.wallpaperType
     val topPadding = appearanceSettings.topPadding
     val animatedGradient = appearanceSettings.animatedGradient
-    var appearanceChooser by remember{ mutableStateOf(false)}
     val albumCoverRotation = appearanceSettings.albumCoverRotation
 
     val blurStrength = appearanceSettings.blurStrength
@@ -430,21 +426,7 @@ fun PlayerSettings(
             }
         }
 
-        // NEW FEATURE THEMES REPO
-        CustomModalBottomSheet(
-            showSheet = appearanceChooser,
-            onDismissRequest = { appearanceChooser = false },
-            containerColor = colorPalette().background0,
-            dragHandle = {
-                Surface(
-                    modifier = Modifier.padding(vertical = 0.dp),
-                    color = colorPalette().background0,
-                ) {}
-            },
-            shape = thumbnailRoundness.shape(),
-        ) {
-            AppearancePresetDialogHost(context) { appearanceChooser = false }
-        }
+        // NEW FEATURE THEMES REPO: il Themes Manager è nella tab UI.
 
         val coroutineScope = rememberCoroutineScope()
 
@@ -1288,18 +1270,11 @@ if (search.matchesAny(R.string.play_button, R.string.buttonzoomout, R.string.ico
                 }
 
 
-if (search.matchesAny(R.string.settings_themes_manager, R.string.appearancepresets, R.string.settings_themes_manager_title_swithes_between_themes, R.string.background_colors, R.string.gradienttype, R.string.blackgradient, R.string.bottomgradient)) {
+if (search.matchesAny(R.string.background_colors, R.string.gradienttype, R.string.blackgradient, R.string.bottomgradient)) {
                 settingsGroupHeader(title = context.resources.getString(R.string.settings_group_background))
 
 
                 settingsGroupCard {
-                    ButtonBarSettingEntry(
-                        title = stringResource(R.string.settings_themes_manager), //stringResource(R.string.appearancepresets),
-                        text = stringResource(R.string.settings_themes_manager_title_swithes_between_themes),
-                        icon = R.drawable.color_palette,
-                        iconColor = colorPalette().text,
-                        onClick = { appearanceChooser = true },
-                    )
                     if (search.matchesAny(R.string.background_colors))
                         EnumValueSelectorSettingsEntry(
                             title = stringResource(R.string.background_colors),

@@ -84,6 +84,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import it.fast4x.androidyoutubeplayer.core.player.PlayerConstants
 import it.fast4x.androidyoutubeplayer.core.player.YouTubePlayerUserAgent
+import it.fast4x.androidyoutubeplayer.core.player.YouTubePlayerVideoQuality
 import it.fast4x.androidyoutubeplayer.core.player.YouTubePlayer
 import it.fast4x.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import it.fast4x.androidyoutubeplayer.core.player.options.IFramePlayerOptions
@@ -142,6 +143,8 @@ import it.fast4x.riplay.utils.TimerJob
 import it.fast4x.riplay.utils.appContext
 import it.fast4x.riplay.utils.asMediaItem
 import it.fast4x.riplay.utils.globalContext
+import it.fast4x.riplay.utils.isConnectionMetered
+import it.fast4x.riplay.utils.YouTubeQualityPolicy
 import it.fast4x.riplay.utils.forcePlayFromBeginning
 import it.fast4x.riplay.utils.getWebViewInfo
 import it.fast4x.riplay.utils.isOfficialContent
@@ -166,6 +169,7 @@ import it.fast4x.riplay.services.playback.common.StreamRecoveryState
 import it.fast4x.riplay.services.playback.common.decideNativeUaFallback
 import it.fast4x.riplay.services.playback.common.decideStreamRecovery
 import it.fast4x.riplay.services.playback.common.evaluateEndOfSongAction
+import it.fast4x.riplay.services.playback.common.evaluateMedleyTick
 import it.fast4x.riplay.services.playback.common.evaluateWatchdogTransition
 import it.fast4x.riplay.services.playback.common.shouldDeferOnlineFadeInUntilPlaying
 import it.fast4x.riplay.services.playback.common.shouldExoPauseAtEndOfMediaItems
@@ -509,6 +513,7 @@ class PlayerService : MediaLibraryService(),
 
     private var isFading = false // Flag per ignorare il fade del crossfade
     private var playbackWathcDogJob: Job? = null
+    private var medleyModeJob: Job? = null
     private var fadeInJob: Job? = null
     private val FADE_IN_DURATION_MS = 2000L // Durata di default del fade in
     private var lastWatchdogPosition = -1L
@@ -631,6 +636,11 @@ class PlayerService : MediaLibraryService(),
     // Load di recovery in attesa che la WebView torni pronta (onReady)
     private var pendingRecoveryLoadVideoId: String? = null
     private var pendingRecoveryLoadSecond = 0f
+    /**
+     * false = quando la WebView ricreata è pronta non sospendere la recovery in-page del video
+     * (usato dal cambio qualità: la pagina nuova riparte con il proprio budget intatto).
+     */
+    private var pendingRecoverySuspendInPage = true
 
     // Watchdog anti-stallo del motore online
     private var lastProgressSecond = -1f
@@ -753,6 +763,7 @@ class PlayerService : MediaLibraryService(),
 
                 // Facciamo l'inflate della View
                 applyWebViewUserAgentPolicy()
+                applyYouTubeQualityPolicy()
                 val inflatedView = LayoutInflater.from(this)
                     .inflate(R.layout.youtube_player, null, false) as YouTubePlayerView
 
@@ -1112,6 +1123,16 @@ class PlayerService : MediaLibraryService(),
                 val onDeviceSongsChanged = appSettings.onDeviceSongSortBy != settings.onDeviceSongSortBy ||
                     songSortOrder != settings.songSortOrder
                 val onDeviceFoldersChanged = appSettings.onDeviceFolderSortBy != settings.onDeviceFolderSortBy
+                // Il medley ragiona in secondi: basta riavviare il job quando cambia
+                // il valore intero, non ad ogni pixel di trascinamento dello slider.
+                val medleyDurationChanged =
+                    appSettings.playbackDuration.toInt() != settings.playbackDuration.toInt()
+                val youtubeQualityPolicyChanged =
+                    appSettings.youtubeVideoQuality != settings.youtubeVideoQuality ||
+                        appSettings.youtubeDataSaving != settings.youtubeDataSaving ||
+                        appSettings.youtubeDataSavingOnMobile != settings.youtubeDataSavingOnMobile
+                val youtubeNativeUserAgentChanged =
+                    appSettings.youtubeNativeUserAgent != settings.youtubeNativeUserAgent
 
                 // Aggiorna lo snapshot prima delle notifiche ad Android Auto.
                 songsSortBy = settings.songSortBy
@@ -1124,6 +1145,25 @@ class PlayerService : MediaLibraryService(),
                 playlistSortOrder = settings.playlistSortOrder
                 playlistSongsSortBy = settings.playlistSongsSortBy
                 appSettings = settings
+
+                // Modalità medley: (ri)avvio o stop immediato al cambio del limite.
+                if (medleyDurationChanged) {
+                    runCatching { initializeMedleyMode() }
+                        .onFailure { Timber.e("PlayerService settings initializeMedleyMode failed: $it") }
+                }
+
+                // Policy della WebView YouTube (UA nativo + qualità/risparmio dati): se una cambia
+                // davvero, la WebView viene ricreata mantenendo brano e posizione. Non si usa il
+                // riavvio del servizio: non ricrea la WebView.
+                if (youtubeNativeUserAgentChanged || youtubeQualityPolicyChanged) {
+                    refreshWebViewPolicies(
+                        when {
+                            youtubeNativeUserAgentChanged && youtubeQualityPolicyChanged -> "settings-ua-quality"
+                            youtubeNativeUserAgentChanged -> "settings-ua"
+                            else -> "settings-quality"
+                        }
+                    )
+                }
 
                 // Preserve the streaming relay settings introduced by upstream.
                 if (streamRelayChanged) {
@@ -1580,6 +1620,77 @@ class PlayerService : MediaLibraryService(),
         logWebViewInfo()
     }
 
+    /**
+     * Qualità preferita del player YouTube: viene scritta nella memoria qualità di YouTube prima del load
+     * (AYP `YouTubePlayerVideoQuality`), quindi va impostata prima di creare la WebView.
+     * È una preferenza: YouTube può comunque scegliere altro in base a dimensione player e rete.
+     */
+    private fun applyYouTubeQualityPolicy() {
+        val metered = isConnectionMetered()
+        val mode = YouTubeQualityPolicy.effectiveMode(appSettings, metered)
+        YouTubePlayerVideoQuality.preferred = mode
+        Timber.i(
+            "AYP-QUALITY policy quality=${appSettings.youtubeVideoQuality} " +
+                    "dataSaving=${appSettings.youtubeDataSaving} " +
+                    "savingOnMobile=${appSettings.youtubeDataSavingOnMobile} " +
+                    "metered=$metered -> mode=$mode height=${mode.height}"
+        )
+    }
+
+    /**
+     * Applica le policy della WebView YouTube (UA + qualità/risparmio dati) e, se una di esse cambia
+     * davvero, ricrea la WebView mantenendo brano e posizione.
+     *
+     * Perché non basta riavviare il servizio: stopService() + startForegroundService() immediati non
+     * garantiscono la distruzione dell'istanza (Android può consegnare il nuovo start alla stessa
+     * istanza), quindi onCreate() non rigira e la WebView non viene ricreata: le nuove policy
+     * venivano lette solo al riavvio dell'app.
+     */
+    private fun refreshWebViewPolicies(reason: String) {
+        val uaModeBefore = YouTubePlayerUserAgent.mode
+        applyWebViewUserAgentPolicy()
+        val uaModeChanged = YouTubePlayerUserAgent.mode != uaModeBefore
+
+        val metered = isConnectionMetered()
+        val dataSaving = YouTubeQualityPolicy.isDataSavingActive(appSettings, metered)
+        val effective = YouTubeQualityPolicy.effectiveMode(appSettings, metered)
+        val previous = YouTubePlayerVideoQuality.preferred
+        YouTubePlayerVideoQuality.preferred = effective
+
+        Timber.i(
+            "AYP-QUALITY refresh ($reason) uaMode=$uaModeBefore->${YouTubePlayerUserAgent.mode} " +
+                    "metered=$metered dataSaving=$dataSaving effective=$effective previous=$previous"
+        )
+
+        if (dataSaving) {
+            // Nessun precaricamento del brano successivo: si risparmia traffico.
+            preloadNextTrackJob?.cancel()
+        } else {
+            // Risparmio dati disattivato: il preload torna disponibile.
+            schedulePreloadNextTrack(1200L)
+        }
+
+        if (!uaModeChanged && effective == previous) return
+        // WebView non ancora creata: le policy verranno lette alla creazione.
+        if (_internalYouTubePlayerView.value == null) return
+
+        val song = currentSong.value
+        if (song != null && !song.isLocal) {
+            recreateOnlinePlayerAndResume(
+                song = song,
+                resumeSecond = recoveryPositionSecond(),
+                wasPlayingWhenError = hybridPlayer.youtubePlayWhenReady ||
+                        _playerState.value.playbackState == PlaybackState.PLAYING,
+                reason = if (uaModeChanged) "ua-change" else "quality-change",
+                suspendInPageRecovery = false,
+            )
+        } else {
+            // Nessun brano online: si ricrea comunque la WebView così le nuove policy sono
+            // pronte per il prossimo brano online (i brani locali non usano il player YouTube).
+            recreateOnlinePlayerView()
+        }
+    }
+
     /** Log diagnostico: provider/versione della WebView (nessun cookie/token). */
     private fun logWebViewInfo() {
         val info = runCatching { getWebViewInfo(this) }.getOrNull()
@@ -1691,6 +1802,7 @@ class PlayerService : MediaLibraryService(),
         resumeSecond: Float,
         wasPlayingWhenError: Boolean,
         reason: String,
+        suspendInPageRecovery: Boolean = true,
     ) {
         val now = System.currentTimeMillis()
         // Stato del dual-deck/crossfade/preload: appartiene alla WebView che stiamo per distruggere. Senza questo
@@ -1707,6 +1819,7 @@ class PlayerService : MediaLibraryService(),
         // durante la ricreazione viene riletto in onReady (streamRecoveryStartedAtMs).
         pendingRecoveryLoadVideoId = song.id
         pendingRecoveryLoadSecond = resumeSecond
+        pendingRecoverySuspendInPage = suspendInPageRecovery
         resumeDesiredAfterConnectivity = wasPlayingWhenError
         streamRecoveryPending = true
         streamRecoveryStartedAtMs = now
@@ -1775,6 +1888,7 @@ class PlayerService : MediaLibraryService(),
 
         // Ora creiamo la nuova View in uno stato di memoria pulito
         applyWebViewUserAgentPolicy()
+        applyYouTubeQualityPolicy()
         _internalYouTubePlayerView.value = LayoutInflater.from(this)
             .inflate(R.layout.youtube_player, null, false) as YouTubePlayerView
     }
@@ -1807,22 +1921,70 @@ class PlayerService : MediaLibraryService(),
         }
     }
 
+    /**
+     * Modalità medley: dopo `appSettings.playbackDuration` secondi di un brano
+     * si passa automaticamente al successivo (0 = modalità disattivata).
+     *
+     * Il job è IDEMPOTENTE e RIAVVIABILE: viene chiamato sia all'avvio del
+     * servizio sia da [startObservingSettings] quando la preferenza cambia.
+     * Prima esisteva solo il ciclo avviato all'avvio: con valore 0 il ciclo
+     * usciva immediatamente e, attivando la modalità a servizio già vivo, non
+     * succedeva nulla fino al riavvio del servizio (e viceversa, una modalità
+     * rimasta attiva continuava a tagliare i brani).
+     *
+     * Regole del ciclo:
+     *  - nessun salto in pausa o a player fermo (la posizione non avanza);
+     *  - un solo salto per brano: il guard sul mediaId evita la raffica di
+     *    handlePlayNext quando la posizione del nuovo brano non è ancora
+     *    riallineata (tipico del motore online, dove la posizione arriva
+     *    dalla WebView);
+     *  - retry con cooldown se il salto non è andato a buon fine (handlePlayNext
+     *    ha un debounce interno di 2s e può ignorare la richiesta).
+     */
     private fun initializeMedleyMode() {
-        this@PlayerService.serviceScope.launch {
-            while (appSettings.playbackDuration > 0) {
+        medleyModeJob?.cancel()
+        medleyModeJob = null
+
+        val limitSeconds = appSettings.playbackDuration.toInt()
+        if (limitSeconds <= 0) {
+            Timber.d("PlayerService initializeMedleyMode disattivata (playbackDuration=${appSettings.playbackDuration})")
+            return
+        }
+
+        Timber.d("PlayerService initializeMedleyMode attiva (limite ${limitSeconds}s)")
+
+        medleyModeJob = this@PlayerService.serviceScope.launch {
+            var lastSkippedMediaId: String? = null
+            var lastSkipAt = 0L
+
+            while (isActive) {
                 withContext(Dispatchers.Main) {
-                    Timber.d("PlayerService initializeMedleyMode medleyDuration ${appSettings.playbackDuration} player.isPlaying ${exoPlayer.isPlaying} internalOnlinePlayerState ${_playerState.value.isPlaying}")
-                    val seconds =
-                        if (currentSong.value?.isLocal == true) exoPlayer.currentPosition.div(1000)
-                            .toInt() else _currentSecond.value.toInt()
-                    if (appSettings.playbackDuration.toInt() <= seconds) {
-                        handlePlayNext("initializeMedleyMode")
+                    val mediaId = currentMediaItemState.value?.mediaId
+                        ?: hybridPlayer.currentMediaItem?.mediaId
+                    // Posizione dallo stesso motore attivo (ExoPlayer o WebView),
+                    // così il limite vale sia per i brani locali sia per gli online.
+                    val decision = evaluateMedleyTick(
+                        isPlaying = hybridPlayer.isPlaying,
+                        mediaId = mediaId,
+                        positionMs = hybridPlayer.currentPosition,
+                        limitSeconds = limitSeconds,
+                        lastSkippedMediaId = lastSkippedMediaId,
+                        lastSkipAtMs = lastSkipAt,
+                        nowMs = System.currentTimeMillis(),
+                        skipRetryMs = MEDLEY_SKIP_RETRY_MS,
+                    )
+
+                    if (decision.shouldSkip) {
+                        lastSkippedMediaId = decision.mediaId
+                        lastSkipAt = System.currentTimeMillis()
+                        Timber.d(
+                            "PlayerService medley: salto brano mediaId=$mediaId " +
+                                "position=${hybridPlayer.currentPosition}ms limite=${limitSeconds}s"
+                        )
+                        handlePlayNext("medley")
                     }
                 }
-                // FIX: il ciclo originario era un BUSY LOOP senza delay (spinning
-                // continuo su un core + handlePlayNext a raffica). Un tick al secondo
-                // è più che sufficiente per la modalità medley.
-                delay(1.seconds)
+                delay(MEDLEY_TICK_MS.milliseconds)
             }
         }
     }
@@ -2454,6 +2616,11 @@ class PlayerService : MediaLibraryService(),
 
     private fun schedulePreloadNextTrack(delayMs: Long = 1200L) {
         preloadNextTrackJob?.cancel()
+        if (YouTubeQualityPolicy.isDataSavingActive(appSettings, isConnectionMetered())) {
+            // Risparmio dati: niente pre-buffering del brano successivo (è traffico extra).
+            Timber.d("PlayerService preloadNextTrack skipped: data saving active")
+            return
+        }
         val effectiveDelayMs = if (appSettings.crossfadeDuration != CrossfadeDuration.Off) {
             maxOf(delayMs, appSettings.crossfadeDuration.milliseconds + 800L)
         } else {
@@ -2522,6 +2689,15 @@ class PlayerService : MediaLibraryService(),
         val youTubePlayerView = _internalYouTubePlayerView.value
 
         val listener = object : AbstractYouTubePlayerListener() {
+
+            // Diagnostica qualità (sperimentale): conferma lato Kotlin degli eventi emessi dal player.
+            override fun onPlaybackQualityChange(
+                youTubePlayer: YouTubePlayer,
+                playbackQuality: PlayerConstants.PlaybackQuality
+            ) {
+                super.onPlaybackQualityChange(youTubePlayer, playbackQuality)
+                Timber.i("AYP-QUALITY playerService quality=$playbackQuality song=${currentSong.value?.id}")
+            }
 
             override fun onReady(youTubePlayer: YouTubePlayer) {
                 super.onReady(youTubePlayer)
@@ -2637,7 +2813,9 @@ class PlayerService : MediaLibraryService(),
                     _currentSecond.value = pendingSecond
                     if (pendingSecond > maxObservedSecond) maxObservedSecond = pendingSecond
                     // La pagina ha gia' esaurito il proprio budget in-page: non si impila un secondo giro identico.
-                    if (isStreamRecovery) youTubePlayer.suspendStreamRecoveryFor(pendingRecoveryId)
+                    // Sul cambio qualità la pagina e' nuova (budget intatto): non va sospesa.
+                    if (isStreamRecovery && pendingRecoverySuspendInPage) youTubePlayer.suspendStreamRecoveryFor(pendingRecoveryId)
+                    pendingRecoverySuspendInPage = true
                     if (playNow) {
                         youTubePlayer.loadVideo(pendingRecoveryId, pendingSecond)
                         hybridPlayer.youtubePlayWhenReady = true
@@ -2753,73 +2931,7 @@ class PlayerService : MediaLibraryService(),
                 updatePlayerState(state)
 
                 when(state) {
-                    /* UNSTARTED è gestito a livello di js
-                    PlayerConstants.PlayerState.UNSTARTED -> {
-                        // 1. Cancelliamo subito eventuali watchdog precedenti per evitare sovrapposizioni
-                        unstartedWatchdogJob?.cancel()
 
-                        if (!firstTimeStarted) {
-                            val expectedMediaId = currentSong.value?.id
-
-                            unstartedWatchdogJob = serviceScope.launch(Dispatchers.Main) {
-                                Timber.d("PlayerService onlinePlayerView: onStateChange UNSTARTED rilevato per mediaId=$expectedMediaId")
-
-                                delay(5000.milliseconds)
-
-                                val stillUnstartedHeavy = _playerState.value.playbackState == PlaybackState.UNSTARTED
-                                val sameMediaHeavy = currentSong.value?.id == expectedMediaId
-
-                                if (stillUnstartedHeavy && sameMediaHeavy && expectedMediaId != null) {
-                                    Timber.e("PlayerService onlinePlayerView: KICK fallito. Persistent UNSTARTED dopo 5s. Probabilmente webView killed. Avvio ricreazione pesante.")
-
-                                    recreateOnlinePlayerView()
-                                    // Recuperiamo la prima istanza valida post-ricreazione
-                                    val currentPlayer = this@PlayerService._internalYouTubePlayer.first { it != null }!!
-
-                                    currentSong.value?.let { item ->
-                                        if (item.isLocal) return@let
-                                        Timber.d("PlayerService onlinePlayerView: Try reload song/video post-crash")
-
-                                        if (exoPlayer.isPlaying) {
-                                            exoPlayer.pause()
-                                            exoPlayer.stop()
-                                        }
-                                        currentPlayer.pause()
-                                        _internalYouTubePlayer.value?.pause()
-
-                                        // Invece di cueVideo, proviamo a usare loadVideo se la tua libreria lo espone,
-                                        // altrimenti manteniamo cueVideo ma seguito da un piccolo delay e play()
-                                        currentPlayer.cueVideo(expectedMediaId, playFromSecond)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                     */
-
-                    /*
-                    PlayerConstants.PlayerState.VIDEO_CUED -> {
-                        Timber.d("PlayerService onlinePlayerView: onStateChange VIDEO_CUED")
-                        playFromSecond = 0f
-                        hybridPlayer.pause()
-                        //_internalYouTubePlayer.value?.pause()
-                        //youTubePlayer.pause()
-                        if (!firstTimeStarted) {
-                            if (!GlobalSharedData.riTuneCastActive || riTuneCastClient.connectionStatus.value != RiTuneConnectionStatus.Connected) {
-                                youTubePlayer.unMute()
-                                youTubePlayer.setVolume(getSystemMediaVolume())
-
-                                // Prepara hybridPlayer per la riproduzione
-                                hybridPlayer.playWhenReady = true
-                                hybridPlayer.play()
-                                //youTubePlayer.play()
-                                Timber.d("PlayerService onlinePlayerView: onStateChange VIDEO_CUED regular play() > ${currentSong.value?.id} ${currentSong.value?.title}")
-                            }
-
-                        }
-
-                    }
-                    */
                     PlayerConstants.PlayerState.PLAYING -> {
                         setLoadPending(LoadPhase.NONE, "onStateChange PLAYING")
                         resumePending = false
@@ -3075,70 +3187,11 @@ class PlayerService : MediaLibraryService(),
 
 
 
-                /*
 
-                Timber.e("PlayerService: onError $error")
-                val errorString = when (error) {
-                    PlayerConstants.PlayerError.VIDEO_NOT_PLAYABLE_IN_EMBEDDED_PLAYER -> when (isYtLoggedIn()) {
-                        false -> "Sorry, content unavailable, try to login next time"
-                        true -> "Sorry, content unavailable"
-                    }
-
-                    PlayerConstants.PlayerError.VIDEO_NOT_FOUND -> "Sorry, content no longer available"
-                    PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST -> "Invalid parameters in request"
-                    else -> null
-                }
-
-                if (errorString != null && lastError != error) {
-                    if (error != PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST)
-                        SmartMessage(
-                            errorString,
-                            PopupType.Warning,
-                            context = this@PlayerService
-                        )
-
-                    if (error == PlayerConstants.PlayerError.INVALID_PARAMETER_IN_REQUEST)
-                        currentSong.value?.id?.let {
-                            if(it.isLocal) return@let
-                            // Assicura che ExoPlayer sia fermo
-                            hybridPlayer.pause()
-//                            if (exoPlayer.isPlaying) {
-//                                exoPlayer.pause()
-//                                exoPlayer.stop()
-//                            }
-
-                            if (!GlobalSharedData.riTuneCastActive || riTuneCastClient.connectionStatus.value != RiTuneConnectionStatus.Connected) {
-
-                                hybridPlayer.pause()
-                                youTubePlayer.pause()
-                                youTubePlayer.cueVideo(it, playFromSecond)
-                            }
-                            else this@PlayerService.serviceScope.launch {
-                                riTuneCastClient.sendCommand(
-                                    RiTuneRemoteCommand(
-                                        "load",
-                                        mediaId = it,
-                                        position = playFromSecond
-                                    )
-                                )
-                            }
-                        }
-
-                    return
-                }
-
-                 */
-
-                //lastError = error
 
                 if (!appSettings.skipMediaOnError) return
                 val prev = hybridPlayer.currentMediaItem ?: return
 
-                // Ferma ExoPlayer se sta andando
-//                if (exoPlayer.isPlaying) {
-//                    exoPlayer.pause()
-//                    exoPlayer.stop()
-//                }
 
                 handlePlayNext(
                     "initializeOnlinePlayer.onError with skip on errore enabled"
@@ -3520,6 +3573,7 @@ class PlayerService : MediaLibraryService(),
 
             endedObserverJob?.cancel()
             riTuneObserverJob?.cancel()
+            medleyModeJob?.cancel()
             timerJob?.cancel()
             //unstartedWatchdogJob?.cancel()
             volumeNormalizationJob?.cancel()
@@ -3727,9 +3781,14 @@ class PlayerService : MediaLibraryService(),
 
     @ExperimentalCoroutinesApi
     @FlowPreview
+    override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+        if (::hybridPlayer.isInitialized) hybridPlayer.refreshNowPlayingArtwork(mediaMetadata.artworkUri, true)
+    }
+
     @UnstableApi
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         super.onMediaItemTransition(mediaItem, reason)
+        if (::hybridPlayer.isInitialized) hybridPlayer.refreshNowPlayingArtwork()
         Timber.d("PlayerService onMediaItemTransition mediaId=${mediaItem?.mediaId} uri=${mediaItem?.localConfiguration?.uri} musicVaultState=${mediaItem?.mediaMetadata?.extras?.getString("musicVaultState")} musicVaultFileName=${mediaItem?.mediaMetadata?.extras?.getString("musicVaultFileName")}")
 
         if (mediaItem == null) return
@@ -4921,6 +4980,11 @@ class PlayerService : MediaLibraryService(),
 
             override fun onNetworkRestored() {
                 serviceScope.launch(Dispatchers.Main) { handleNetworkRestored() }
+            }
+
+            override fun onMeteredChanged(isMetered: Boolean) {
+                // Rete mobile <-> Wi-Fi: la qualità effettiva (risparmio dati) può cambiare.
+                serviceScope.launch(Dispatchers.Main) { refreshWebViewPolicies("metered=$isMetered") }
             }
         }
 
@@ -6672,6 +6736,11 @@ class PlayerService : MediaLibraryService(),
         // Controllo totale sulla disponibilità del servizio esterno al binder
         private val _isServiceReady = MutableStateFlow(false)
         val isServiceReady: StateFlow<Boolean> = _isServiceReady.asStateFlow()
+
+        // Modalità medley: granularità del controllo posizione e cooldown fra due
+        // richieste di salto sullo stesso brano (handlePlayNext ha un debounce di 2s).
+        private const val MEDLEY_TICK_MS = 500L
+        private const val MEDLEY_SKIP_RETRY_MS = 3_000L
 
         const val NOTIFICATION_ID = 1001
         val NOTIFICATION_CHANNEL_ID = globalContext().resources.getString(R.string.player_notification_channel_id)

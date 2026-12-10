@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-10T17:50:46Z",
+  "themes": [
+    {
+      "id": "riplay.lyrics",
+      "name": "Lyrics Focus",
+      "author": "RiPlay",
+      "author_url": "https://github.com/fast4x/RiPlay",
+      "description": "Tema scuro con i testi al centro: artwork discreto e coda in evidenza.",
+      "version": "1.0.0",
+      "tags": [
+        "lyrics",
+        "dark",
+        "karaoke"
+      ],
+      "image_url": "https://fast4x.github.io/RiPlay/themes/images/lyrics.png?v=2",
+      "settings": {
+        "colorPaletteName": "PureBlack",
+        "colorPaletteMode": "PitchBlack",
+        "playerBackgroundColors": "ColorPalette",
+        "bottomGradient": false,
+        "transparentBar": false,
+        "playerTimelineType": "ThinBar",
+        "showLyricsThumbnail": true,
+        "showBackgroundLyrics": true,
+        "showNextSongsInPlayer": true,
+        "showSecondLine": true
+      },
+      "manifest": "riplay/lyrics/theme.json"
+    },
+    {
+      "id": "riplay.paper",
+      "name": "Paper Light",
+      "author": "RiPlay",
+      "author_url": "https://github.com/fast4x/RiPlay",
+      "description": "Tema chiaro, contrasto alto e animazioni ridotte per la massima leggibilità.",
+      "version": "1.0.0",
+      "tags": [
+        "light",
+        "clean",
+        "accessibility"
+      ],
+      "image_url": "https://fast4x.github.io/RiPlay/themes/images/paper.png?v=2",
+      "settings": {
+        "colorPaletteMode": "Light",
+        "playerBackgroundColors": "ColorPalette",
+        "bottomGradient": false,
+        "transparentBar": false,
+        "thumbnailRoundness": "Light",
+        "showTopActionsBar": false,
+        "playerTransitionsEnabled": false
+      },
+      "manifest": "riplay/paper/theme.json"
+    },
+    {
+      "id": "riplay.studio",
+      "name": "Studio Artwork",
+      "author": "RiPlay",
+      "author_url": "https://github.com/fast4x/RiPlay",
+      "description": "Copertina protagonista, controlli ridotti e layout da studio per la musica.",
+      "version": "1.0.0",
+      "tags": [
+        "artwork",
+        "minimal",
+        "editorial"
+      ],
+      "image_url": "https://fast4x.github.io/RiPlay/themes/images/studio.png?v=2",
+      "settings": {
+        "blurStrength": 50.0,
+        "thumbnailType": "Modern",
+        "thumbnailRoundness": "Light",
+        "playerThumbnailSize": "Expanded",
+        "expandedPlayer": false,
+        "playerInfoType": "Modern",
+        "playerType": "Modern",
+        "showTopActionsBar": false,
+        "topPadding": false,
+        "transparentBar": false,
+        "carousel": false
+      },
+      "manifest": "riplay/studio/theme.json"
+    }
+  ]
+}

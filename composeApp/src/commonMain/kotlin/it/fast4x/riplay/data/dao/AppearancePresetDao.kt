@@ -10,8 +10,14 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface AppearancePresetDao {
 
-    @Query("SELECT * FROM appearance_presets ORDER BY isBuiltIn DESC, name ASC")
+    @Query("SELECT * FROM appearance_presets WHERE installed = 1 ORDER BY isBuiltIn DESC, name ASC")
     fun getAllPresets(): Flow<List<AppearancePresetEntity>>
+
+    @Query("SELECT * FROM appearance_presets WHERE source = 'REMOTE' ORDER BY installed ASC, name ASC")
+    fun getCatalogPresets(): Flow<List<AppearancePresetEntity>>
+
+    @Query("SELECT * FROM appearance_presets WHERE source = 'REMOTE'")
+    suspend fun getRemotePresets(): List<AppearancePresetEntity>
 
     @Query("SELECT * FROM appearance_presets WHERE id = :id")
     suspend fun getPresetById(id: String): AppearancePresetEntity?
@@ -19,8 +25,18 @@ interface AppearancePresetDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPreset(preset: AppearancePresetEntity)
 
+    /**
+     * Inserisce o aggiorna un preset.
+     * Usato per built-in versionati, import e aggiornamenti del catalogo.
+     */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPreset(preset: AppearancePresetEntity)
+
     @Query("DELETE FROM appearance_presets WHERE id = :id")
     suspend fun deletePreset(id: String)
+
+    @Query("DELETE FROM appearance_presets WHERE id = :id AND source = 'REMOTE'")
+    suspend fun deleteRemotePreset(id: String)
 
 
     @Query("DELETE FROM appearance_presets WHERE isBuiltIn = 0")
@@ -37,5 +53,8 @@ interface AppearancePresetDao {
 
     @Query("UPDATE appearance_presets SET settingsJson = :jsonSettings WHERE id = :id")
     suspend fun updatePresetSettings(id: String, jsonSettings: String)
+
+    @Query("UPDATE appearance_presets SET installed = :installed WHERE id = :id")
+    suspend fun setInstalled(id: String, installed: Boolean)
 
 }

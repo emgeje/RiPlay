@@ -3,6 +3,7 @@ package it.fast4x.riplay.ui.screens.ondevice
 
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -189,7 +190,9 @@ fun OnDevicePlaylist(
     val disableScrollingText = appearanceSettings.disableScrollingText
 
     val onDeviceViewModel = LocalOnDeviceViewModel.current
-    LaunchedEffect(Unit, filter, sortOrder, sortBy) {
+    // Ricarica quando cambia la cartella configurata ("On device music folder"),
+    // così il filtro per cartella di OnDeviceViewModel si applica subito.
+    LaunchedEffect(Unit, filter, sortOrder, sortBy, appSettings.folderPath) {
         onDeviceViewModel.sortBy = sortBy
         onDeviceViewModel.sortOrder = sortOrder
         onDeviceViewModel.loadAudioFiles()
@@ -713,7 +716,7 @@ fun OnDevicePlaylist(
                                                             } else if (!isYtSyncEnabled() || !toPlaylistPreview.playlist.isYoutubePlaylist) {
                                                                 playlistSongs.forEachIndexed { index, song ->
                                                                     Database.asyncTransaction {
-                                                                        Database.insert(song.asMediaItem)
+                                                                        Database.insertMediaItem(song.asMediaItem)
                                                                         Database.insert(
                                                                             SongPlaylistMap(
                                                                                 songId = song.asMediaItem.mediaId,
@@ -738,10 +741,10 @@ fun OnDevicePlaylist(
                                                                         ).onSuccess {
                                                                             playlistSongs.forEachIndexed { index, song ->
                                                                                 Database.asyncTransaction {
-                                                                                    Database.insert(
+                                                                                    Database.insertMediaItem(
                                                                                         song.asMediaItem
                                                                                     )
-                                                                                    Database.insert(
+                                                                                    insert(
                                                                                         SongPlaylistMap(
                                                                                             songId = song.asMediaItem.mediaId,
                                                                                             playlistId = toPlaylistPreview.playlist.id,

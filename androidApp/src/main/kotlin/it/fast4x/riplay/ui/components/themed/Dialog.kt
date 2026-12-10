@@ -3,6 +3,7 @@ package it.fast4x.riplay.ui.components.themed
 import it.fast4x.riplay.data.models.icon
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -920,7 +921,7 @@ fun InputTextDialog(
                         text = it
                         errorMessage = null
                     },
-                    label = { Text(placeholder) },
+                    label = { Text(placeholder, color = colorPalette().textSecondary) },
                     isError = errorMessage != null,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -941,9 +942,16 @@ fun InputTextDialog(
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = colorPalette().accent,
                         unfocusedBorderColor = colorPalette().textDisabled,
-                        cursorColor = colorPalette().text,
+                        cursorColor = colorPalette().accent,
                         focusedTextColor = colorPalette().text,
-                        unfocusedTextColor = colorPalette().text
+                        unfocusedTextColor = colorPalette().text,
+                        focusedLabelColor = colorPalette().textSecondary,
+                        unfocusedLabelColor = colorPalette().textSecondary,
+                        focusedPlaceholderColor = colorPalette().textSecondary,
+                        unfocusedPlaceholderColor = colorPalette().textSecondary,
+                        focusedContainerColor = colorPalette().background1,
+                        unfocusedContainerColor = colorPalette().background1,
+                        errorTextColor = colorPalette().red
                     )
                 )
 
@@ -960,7 +968,8 @@ fun InputTextDialog(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = stringResource(R.string.set_custom_value),
-                            style = typography().xs.medium
+                            style = typography().xs.medium,
+                            color = colorPalette().text
                         )
                     }
                 }
@@ -2075,8 +2084,13 @@ fun SongMatchingDialog(
                                                 var errorMessageResId: Int? = null
 
                                                 try {
-                                                    // 1. Rimozione del vecchio collegamento
-                                                    if (isYtSyncEnabled() && playlist?.isYoutubePlaylist == true && playlist.isEditable) {
+                                                    // 1. Rimozione del vecchio collegamento.
+                                                    //    Nel match "singolo" (playlistId = -1) le mappe
+                                                    //    vengono spostate al punto 3, dopo l'inserimento
+                                                    //    del nuovo brano: qui non c'e' nulla da staccare.
+                                                    if (playlistId == -1L) {
+                                                        // nessuna playlist nel contesto
+                                                    } else if (isYtSyncEnabled() && playlist?.isYoutubePlaylist == true && playlist.isEditable) {
                                                         // Chiamata di rete YT, protetta: un errore non deve
                                                         // interrompere il rematch locale
                                                         try {
@@ -2102,17 +2116,32 @@ fun SongMatchingDialog(
 
                                                     // 2. Inserimento della song solo se assente
                                                     if (songExist(song.asSong.id) == 0) {
-                                                        Database.insert(song.asMediaItem)
+                                                        Database.insertMediaItem(song.asMediaItem)
                                                     }
 
-                                                    // 3. Nuova associazione song-playlist
-                                                    insert(
-                                                        SongPlaylistMap(
-                                                            songId = song.asMediaItem.mediaId,
-                                                            playlistId = playlistId,
-                                                            position = position
-                                                        ).default()
-                                                    )
+                                                    // 3. Nuova associazione song-playlist.
+                                                    //    Con una playlist nel contesto si crea la mappa;
+                                                    //    nel match "singolo" si spostano sul nuovo brano tutte
+                                                    //    le mappe esistenti (posizione e data di aggiunta comprese)
+                                                    //    e si elimina il segnaposto ormai inutilizzabile.
+                                                    if (playlistId != -1L) {
+                                                        insert(
+                                                            SongPlaylistMap(
+                                                                songId = song.asMediaItem.mediaId,
+                                                                playlistId = playlistId,
+                                                                position = position
+                                                            ).default()
+                                                        )
+                                                    } else {
+                                                        Database.songPlaylistMaps(songToRematch.id).forEach { map ->
+                                                            deleteSongFromPlaylist(songToRematch.id, map.playlistId)
+                                                            insert(map.copy(songId = song.asMediaItem.mediaId))
+                                                        }
+
+                                                        if (songToRematch.id != song.asMediaItem.mediaId) {
+                                                            delete(songToRematch)
+                                                        }
+                                                    }
 
                                                     // 4. Album + associazione song-album SOLO se il browseId è valido:
                                                     //    con id vuoto si aveva un insert di Album con id "" che alla
@@ -2326,8 +2355,12 @@ fun PlaybackParamsDialog(
                     }
                 },
                 onSlideComplete = {},
-                toDisplay = { "%.0f".format(playbackDuration) },
-                range = 0f..60f
+                // Mostra il valore corrente dello slider (prima veniva formattata la
+                // variabile letta alla composizione, quindi il numero restava fermo
+                // durante il trascinamento e non rifletteva il limite impostato).
+                toDisplay = { "%.0f".format(it) },
+                range = 0f..60f,
+                steps = 59
             )
 
         }
