@@ -4,13 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
-import android.speech.RecognitionSupport
-import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,7 +47,6 @@ import java.util.Locale
 import timber.log.Timber
 
 private const val SINGLE_SHOT_TIMEOUT_MS = 15_000L
-private const val ON_DEVICE_CHECK_TIMEOUT_MS = 1_500L
 private const val HANDS_FREE_TIMEOUT_MS = 12_000L
 private const val FOLLOW_UP_TIMEOUT_MS = 6_000L
 private const val RESTART_DELAY_MS = 800L
@@ -183,12 +179,6 @@ class VoiceCommandController internal constructor(
     internal var pausePlayback: (() -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    /**
-     * Whether the on-device model of a recognizer language is installed, per
-     * language tag. Asked once per language (Android 13+).
-     */
-    private val onDeviceModelInstalled = mutableMapOf<String, Boolean>()
     private val speechStartDetector = SpeechStartDetector(context)
 
     private var session: ListenSession? = null
@@ -563,7 +553,7 @@ class VoiceCommandController internal constructor(
             ?: return ListenResult(emptyList(), ListenOutcome.Unavailable)
 
         val result = withTimeoutOrNull(timeoutMs) {
-            awaitUtterance(recognizer, briefSilenceHints, preferOffline(commandLanguageTag()))
+            awaitUtterance(recognizer, briefSilenceHints)
         }
         if (result != null) return result
 
@@ -582,69 +572,9 @@ class VoiceCommandController internal constructor(
                 .getOrNull()
         }
 
-    /**
-     * Prefers the on-device model when it is installed for [languageTag].
-     *
-     * Short Hungarian commands were recognized but a longer sentence such as
-     * "Játszd le a Hello című dalt" failed with ERROR_NETWORK: the recognizer
-     * sent it to its server even though the device had the Hungarian model
-     * (Gboard voice typing transcribed the same sentence offline). The
-     * on-device model is also faster and works without a connection.
-     */
-    private suspend fun preferOffline(languageTag: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
-        onDeviceModelInstalled[languageTag]?.let { return it }
-        val installed = withTimeoutOrNull(ON_DEVICE_CHECK_TIMEOUT_MS) {
-            checkOnDeviceModel(languageTag)
-        }
-        // A timeout is not cached: the next session asks again.
-        if (installed != null) onDeviceModelInstalled[languageTag] = installed
-        Timber.d("VoiceCommandController on-device model for %s installed=%s", languageTag, installed)
-        return installed == true
-    }
-
-    @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
-    private suspend fun checkOnDeviceModel(languageTag: String): Boolean =
-        withContext(Dispatchers.Main.immediate) {
-            suspendCancellableCoroutine { continuation ->
-                val checker = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }
-                    .getOrNull()
-                if (checker == null) {
-                    continuation.resume(false)
-                    return@suspendCancellableCoroutine
-                }
-                val language = languageTag.substringBefore('-')
-                val done = { installed: Boolean ->
-                    runCatching { checker.destroy() }
-                    if (continuation.isActive) continuation.resume(installed)
-                }
-                continuation.invokeOnCancellation { runOnMain { runCatching { checker.destroy() } } }
-                runCatching {
-                    checker.checkRecognitionSupport(
-                        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag),
-                        ContextCompat.getMainExecutor(context),
-                        object : RecognitionSupportCallback {
-                            override fun onSupportResult(support: RecognitionSupport) {
-                                done(
-                                    support.installedOnDeviceLanguages.any {
-                                        it.equals(languageTag, ignoreCase = true) ||
-                                            it.substringBefore('-').equals(language, ignoreCase = true)
-                                    }
-                                )
-                            }
-
-                            override fun onError(error: Int) = done(false)
-                        }
-                    )
-                }.onFailure { done(false) }
-            }
-        }
-
     private suspend fun awaitUtterance(
         recognizer: SpeechRecognizer,
         briefSilenceHints: Boolean,
-        preferOffline: Boolean,
     ): ListenResult =
         withContext(Dispatchers.Main.immediate) {
             suspendCancellableCoroutine { continuation ->
@@ -692,7 +622,7 @@ class VoiceCommandController internal constructor(
                     runOnMain { cleanupSession(listenSession, cancel = true) }
                 }
 
-                runCatching { recognizer.startListening(recognitionIntent(briefSilenceHints, preferOffline)) }
+                runCatching { recognizer.startListening(recognitionIntent(briefSilenceHints)) }
                     .onFailure {
                         Timber.e(it, "VoiceCommandController could not start listening")
                         finishSession(listenSession, emptyList(), ListenOutcome.Error)
@@ -753,7 +683,7 @@ class VoiceCommandController internal constructor(
         else -> ListenOutcome.Error
     }
 
-    private fun recognitionIntent(briefSilenceHints: Boolean, preferOffline: Boolean): Intent =
+    private fun recognitionIntent(briefSilenceHints: Boolean): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         // Pin the recognizer to a language the parser understands, see
@@ -762,7 +692,6 @@ class VoiceCommandController internal constructor(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-        if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         putStringArrayListExtra(
             RecognizerIntent.EXTRA_BIASING_STRINGS,
