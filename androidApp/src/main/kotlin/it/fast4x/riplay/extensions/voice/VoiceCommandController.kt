@@ -55,6 +55,9 @@ private const val DETECTOR_RETRY_DELAY_MS = 1_000L
 private const val DETECTOR_RELEASE_DELAY_MS = 120L
 private const val PLAYBACK_SETTLE_DELAY_MS = 600L
 private const val RESUME_AFTER_COMMAND_DELAY_MS = 150L
+private const val PAUSE_HOLD_WINDOW_MS = 3_000L
+private const val PAUSE_HOLD_POLL_MS = 200L
+private const val PAUSE_HOLD_RETRY_GAP_MS = 400L
 private const val FAILURE_BACKOFF_MS = 1_200L
 private const val MAX_CONSECUTIVE_FAILURES = 4
 private const val MAX_DETECTOR_FAILURES = 5
@@ -158,6 +161,15 @@ class VoiceCommandController internal constructor(
      */
     internal var resumePlayback: (() -> Unit)? = null
 
+    /**
+     * Pauses the song again after a "pause" command. Chromium pauses the
+     * YouTube iframe when the recognizer takes the audio focus and resumes it
+     * by itself when the focus comes back, which can be after the command has
+     * already paused the player: the toast said "Paused" but the song played
+     * on. See [holdPauseAfterCommand].
+     */
+    internal var pausePlayback: (() -> Unit)? = null
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val speechStartDetector = SpeechStartDetector(context)
 
@@ -196,14 +208,17 @@ class VoiceCommandController internal constructor(
             // The recognizer pauses the song while it owns the audio focus.
             // Remember whether it was playing so a command can restore it.
             var shouldResume = isPlaybackRunning()
+            var paused = false
             val result = listenOnce(SINGLE_SHOT_TIMEOUT_MS, briefSilenceHints = shouldResume)
             result.hypotheses.firstOrNull()?.let { transcript ->
                 if (VoiceCommandParser.parse(transcript) == VoiceCommand.Pause) {
                     shouldResume = false
+                    paused = true
                 }
                 runCommand(transcript, handsFree = false)
             }
             resumePlaybackIfNeeded(shouldResume)
+            if (paused) holdPauseAfterCommand()
 
             if (resumeHandsFree && isHandsFree && isForeground) startHandsFreeLoop()
         }
@@ -372,6 +387,7 @@ class VoiceCommandController internal constructor(
 
                 val result = listenOnce(HANDS_FREE_TIMEOUT_MS, briefSilenceHints = shouldResume)
                 var executed = false
+                var paused = false
 
                 // While the song plays the microphone can also hear the music:
                 // lyrics containing "play" or "stop" must not run as commands,
@@ -386,6 +402,7 @@ class VoiceCommandController internal constructor(
                     is HandsFreeSelection.Command -> {
                         if (VoiceCommandParser.parse(selection.text) == VoiceCommand.Pause) {
                             shouldResume = false
+                            paused = true
                         }
                         runCommand(selection.text, handsFree = true)
                         executed = true
@@ -402,6 +419,7 @@ class VoiceCommandController internal constructor(
                                 VoiceCommand.Pause
                             ) {
                                 shouldResume = false
+                                paused = true
                             }
                             runCommand(followSelection.text, handsFree = true)
                             executed = true
@@ -416,6 +434,7 @@ class VoiceCommandController internal constructor(
                         result.outcome == ListenOutcome.Silence ||
                         result.outcome == ListenOutcome.Error
                 resumePlaybackIfNeeded(shouldResume && recognizerRan)
+                if (paused) holdPauseAfterCommand()
 
                 failures = if (result.outcome == ListenOutcome.Error) failures + 1 else 0
                 when (result.outcome) {
@@ -449,6 +468,25 @@ class VoiceCommandController internal constructor(
     private fun stopHandsFreeLoop() {
         handsFreeJob?.cancel()
         handsFreeJob = null
+    }
+
+    /**
+     * Keeps an explicit "pause" in effect while the recognizer hands the audio
+     * focus back: if Chromium restarts the song within a short window, pause
+     * it again.
+     */
+    private suspend fun holdPauseAfterCommand() {
+        val pause = pausePlayback ?: return
+        val deadline = System.currentTimeMillis() + PAUSE_HOLD_WINDOW_MS
+        while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
+            delay(PAUSE_HOLD_POLL_MS)
+            if (isPlaybackRunning()) {
+                Timber.d("VoiceCommandController: playback restarted after pause, pausing again")
+                runCatching { pause() }
+                    .onFailure { Timber.w(it, "VoiceCommandController could not pause playback") }
+                delay(PAUSE_HOLD_RETRY_GAP_MS)
+            }
+        }
     }
 
     private suspend fun resumePlaybackIfNeeded(enabled: Boolean) {

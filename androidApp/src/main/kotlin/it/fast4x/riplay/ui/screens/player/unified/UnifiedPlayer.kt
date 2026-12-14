@@ -540,6 +540,9 @@ fun UnifiedPlayer(
         voiceCommandController.resumePlayback = {
             binder.hybridPlayer.play()
         }
+        voiceCommandController.pausePlayback = {
+            binder.hybridPlayer.pause()
+        }
         voiceCommandController.onHandsFreeAborted = {
             coroutineScope.launch {
                 appSettingsManager.updateSettings(
