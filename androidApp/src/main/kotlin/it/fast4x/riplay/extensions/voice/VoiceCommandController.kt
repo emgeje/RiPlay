@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import timber.log.Timber
 
 private const val SINGLE_SHOT_TIMEOUT_MS = 15_000L
@@ -68,13 +70,16 @@ private const val MAX_DETECTOR_FAILURES = 5
 private const val ALLOW_BARE_COMMANDS_WHILE_PLAYING = true
 
 /**
- * The command parser only understands English sentences, so the recognizer is
- * pinned to English instead of following the device language. On a device set
- * to Italian (or any other language) the default recognizer transcribed the
- * English commands through the wrong model — "play" came back as "plei"
- * and "next" as "ness" — and the parser matched nothing.
+ * The recognizer language: the app language when the parser understands it
+ * (English or Hungarian), English otherwise. Following the device language
+ * blindly does not work: on a device set to Italian the default recognizer
+ * transcribed the English commands through the wrong model — "play" came back
+ * as "plei" and "next" as "ness" — and the parser matched nothing.
  */
-private const val COMMAND_LANGUAGE_TAG = "en-US"
+private fun commandLanguageTag(): String {
+    val appLocale = AppCompatDelegate.getApplicationLocales().get(0) ?: Locale.getDefault()
+    return VoiceCommandLanguage.recognizerTag(appLocale.language)
+}
 
 /**
  * Owns the [SpeechRecognizer] used for playback voice commands.
@@ -619,20 +624,16 @@ class VoiceCommandController internal constructor(
     private fun recognitionIntent(briefSilenceHints: Boolean): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        // Pin the recognizer to English: the parser only matches English
-        // sentences, and a device set to another language transcribed the
-        // commands through the wrong model so they never matched.
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE, COMMAND_LANGUAGE_TAG)
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, COMMAND_LANGUAGE_TAG)
+        // Pin the recognizer to a language the parser understands, see
+        // commandLanguageTag().
+        val languageTag = commandLanguageTag()
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         putStringArrayListExtra(
             RecognizerIntent.EXTRA_BIASING_STRINGS,
-            arrayListOf(
-                "RiPlay", "Hello RiPlay", "Hello",
-                "next", "previous", "pause", "continue", "replay",
-                "shuffle", "loop", "stop"
-            )
+            ArrayList(VoiceCommandLanguage.biasingStrings(languageTag))
         )
         // While a song plays the recognizer holds the audio focus and the song
         // stays paused for the whole session: return the result promptly once

@@ -196,4 +196,74 @@ class VoiceCommandParserTest {
     fun exactNamesScoreHighest() {
         assertEquals(1.0, VoiceNameMatcher.score("Chill", "chill"))
     }
+
+    @Test
+    fun hungarianTransportCommands() {
+        assertEquals(VoiceCommand.Pause, parse("Szünet"))
+        assertEquals(VoiceCommand.Pause, parse("állítsd meg a zenét"))
+        assertEquals(VoiceCommand.Pause, parse("állj meg"))
+        assertEquals(VoiceCommand.Resume, parse("folytasd"))
+        assertEquals(VoiceCommand.Resume, parse("Folytatás"))
+        assertEquals(VoiceCommand.Resume, parse("játssz valamit"))
+        assertEquals(VoiceCommand.Next, parse("Következő"))
+        assertEquals(VoiceCommand.Next, parse("a következő szám"))
+        assertEquals(VoiceCommand.Next, parse("ugord át"))
+        assertEquals(VoiceCommand.Previous, parse("Előző"))
+        assertEquals(VoiceCommand.Previous, parse("menj vissza"))
+        assertEquals(VoiceCommand.Replay, parse("Újra"))
+        assertEquals(VoiceCommand.Replay, parse("kezdd elölről"))
+        assertEquals(VoiceCommand.Replay, parse("játszd le újra"))
+    }
+
+    @Test
+    fun hungarianLoopAndShuffleCommands() {
+        assertEquals(VoiceCommand.LoopSong, parse("ismételd ezt a dalt"))
+        assertEquals(VoiceCommand.LoopSong, parse("ismétlés a számot"))
+        assertEquals(VoiceCommand.LoopQueue, parse("ismételd az egész listát"))
+        assertEquals(VoiceCommand.LoopQueue, parse("Ismétlés"))
+        assertEquals(VoiceCommand.LoopQueue, parse("kapcsold be az ismétlést"))
+        assertEquals(VoiceCommand.LoopOff, parse("ismétlés ki"))
+        assertEquals(VoiceCommand.LoopOff, parse("kapcsold ki az ismétlést"))
+        assertEquals(VoiceCommand.Shuffle, parse("Keverés"))
+        assertEquals(VoiceCommand.Shuffle, parse("keverd meg a várólistát"))
+        assertEquals(VoiceCommand.Shuffle, parse("keverd meg a listát"))
+        assertEquals(VoiceCommand.Shuffle, parse("véletlenszerű lejátszás"))
+    }
+
+    @Test
+    fun hungarianSongAndPlaylistCommands() {
+        assertEquals(VoiceCommand.PlaySong("faded"), parse("Játszd le: Faded"))
+        assertEquals(VoiceCommand.PlaySong("faded"), parse("játszd le a Faded című dalt"))
+        assertEquals(VoiceCommand.PlaySong("beyonce halo"), parse("tedd be Beyoncé Halo"))
+        assertEquals(VoiceCommand.PlayPlaylist("edzes"), parse("Játszd le az Edzés listát"))
+        assertEquals(VoiceCommand.PlayPlaylist("chill"), parse("játszd le a Chill nevű lejátszási listámat"))
+        assertEquals(VoiceCommand.PlayPlaylist("buli"), parse("Buli lista lejátszása"))
+    }
+
+    @Test
+    fun hungarianWakeWordAndPoliteness() {
+        assertTrue(VoiceCommandParser.hasWakeWord("Szia RiPlay, következő"))
+        assertTrue(VoiceCommandParser.hasWakeWord("szia, szünet"))
+        assertTrue(VoiceCommandParser.isWakeWordOnly("Szia RiPlay"))
+        assertFalse(VoiceCommandParser.hasWakeWord("következő"))
+        assertEquals(VoiceCommand.Next, parse("Szia RiPlay, következő"))
+        assertEquals(VoiceCommand.Pause, parse("Szia RiPlay, szünet kérlek"))
+        assertEquals(VoiceCommand.Previous, parse("légyszi, előző"))
+        assertEquals(VoiceCommand.PlaySong("faded"), parse("Szia RiPlay, játszd le a Faded című számot kérlek"))
+    }
+
+    @Test
+    fun hungarianAccentsAreFoldedInNames() {
+        assertEquals("Edzés", VoiceNameMatcher.bestMatch("edzes", listOf("Chill", "Edzés", "Buli")))
+        assertEquals(1.0, VoiceNameMatcher.score("Előző nyár", "elozo nyar"))
+    }
+
+    @Test
+    fun recognizerLanguageFollowsSupportedAppLanguages() {
+        assertEquals("hu-HU", VoiceCommandLanguage.recognizerTag("hu"))
+        assertEquals("hu-HU", VoiceCommandLanguage.recognizerTag("hu-HU"))
+        assertEquals("en-US", VoiceCommandLanguage.recognizerTag("en"))
+        assertEquals("en-US", VoiceCommandLanguage.recognizerTag("it"))
+        assertEquals("en-US", VoiceCommandLanguage.recognizerTag(null))
+    }
 }

@@ -1,5 +1,7 @@
 package it.fast4x.riplay.extensions.voice
 
+import java.text.Normalizer
+
 /**
  * A playback action understood from a spoken sentence.
  *
@@ -48,13 +50,52 @@ sealed interface HandsFreeSelection {
 }
 
 /**
+ * Picks the speech recognizer language and the hints that go with it.
+ *
+ * The parser understands English and Hungarian sentences. The recognizer has
+ * to be told which language to expect, otherwise it transcribes the commands
+ * through the wrong model ("play" came back as "plei" on an Italian device),
+ * so it follows the app language when the parser supports it and falls back to
+ * English otherwise.
+ */
+object VoiceCommandLanguage {
+    const val ENGLISH = "en-US"
+    const val HUNGARIAN = "hu-HU"
+
+    /** [languageCode] is a language code or tag such as "hu", "hu-HU" or "en_US". */
+    fun recognizerTag(languageCode: String?): String =
+        when (languageCode?.lowercase()?.substringBefore('-')?.substringBefore('_')) {
+            "hu" -> HUNGARIAN
+            else -> ENGLISH
+        }
+
+    fun biasingStrings(recognizerTag: String): List<String> = when (recognizerTag) {
+        HUNGARIAN -> listOf(
+            "RiPlay", "Szia RiPlay", "Szia",
+            "következő", "előző", "szünet", "folytasd", "újra",
+            "keverés", "ismétlés", "állj"
+        )
+        else -> listOf(
+            "RiPlay", "Hello RiPlay", "Hello",
+            "next", "previous", "pause", "continue", "replay",
+            "shuffle", "loop", "stop"
+        )
+    }
+}
+
+/**
  * Turns a recognized utterance such as "play faded" or "play songs from my gym
  * playlist" into a [VoiceCommand].
+ *
+ * English and Hungarian sentences are both understood, whatever language the
+ * recognizer was set to. Hungarian accents are folded away by [normalize]
+ * ("előző" becomes "elozo"), so the Hungarian patterns below are written
+ * without accents.
  */
 object VoiceCommandParser {
 
     private val wakeWord = Regex(
-        "^(?:(?:(?:hey|hi|ok|okay|yo) )?(?:riplay|ri play|r i play|rip lay|rip play|ryplay|ry play|rye play)|hello(?: (?:riplay|ri play))?|(?:ciao|chao|chow) (?:riplay|ri play|riply))(?: |$)"
+        "^(?:(?:(?:hey|hi|ok|okay|yo) )?(?:riplay|ri play|r i play|rip lay|rip play|ryplay|ry play|rye play)|hello(?: (?:riplay|ri play))?|(?:ciao|chao|chow) (?:riplay|ri play|riply)|(?:szia|hali|helo|hej|he) (?:riplay|ri play|riply|riple|ri ple|rip lay))(?: |$)"
     )
 
     /**
@@ -68,22 +109,31 @@ object VoiceCommandParser {
         "hey riplay", "hi riplay", "ok riplay", "okay riplay", "yo riplay",
         "hey ri play", "okay ri play",
         "ciao riplay", "ciao ri play", "ciao rip lay",
-        "chao riplay", "chao ri play", "chow riplay"
+        "chao riplay", "chao ri play", "chow riplay",
+        // Hungarian: a Hungarian recognizer tends to write "RiPlay" as "ríplé".
+        "riple", "ri ple", "szia", "szia riplay", "szia ri play", "szia riple",
+        "hali riplay", "hej riplay", "he riplay"
     )
 
     private val exactCommandWords = setOf(
         "play", "replay", "pause", "stop", "next", "previous", "back", "resume",
-        "continue", "shuffle", "loop"
+        "continue", "shuffle", "loop",
+        "jatszd", "jatssz", "szunet", "allj", "folytasd", "folytatas", "kovetkezo",
+        "elozo", "vissza", "tovabb", "ujra", "keveres", "keverd", "ismetles", "ismeteld",
+        "lejatszas"
     )
 
-    private val greetingWords = setOf("hello", "hey", "hi", "ok", "okay", "yo", "ciao", "chao", "chow")
+    private val greetingWords = setOf(
+        "hello", "hey", "hi", "ok", "okay", "yo", "ciao", "chao", "chow",
+        "szia", "hali", "helo", "hej", "he"
+    )
 
     private const val WAKE_WORD_SIMILARITY = 0.78
     private const val WAKE_WORD_MISHEAR_SIMILARITY = 0.75
     private const val MAX_WAKE_WORDS = 3
 
     private val politeness = Regex(
-        "^(?:hey|hi|ok|okay|yo|ciao|chao|please|could you|can you|would you|will you|i want you to|i would like to|i want to|i wanna|lets|let us|just)(?: |$)"
+        "^(?:hey|hi|ok|okay|yo|ciao|chao|please|could you|can you|would you|will you|i want you to|i would like to|i want to|i wanna|lets|let us|just|szia|kerlek|legyszi|legyszives|legy szives|legyel szives|tudnad|szeretnem ha)(?: |$)"
     )
 
     private val playlistFrom = Regex(
@@ -146,6 +196,67 @@ object VoiceCommandParser {
     private val playPrefix = Regex(
         "^(?:play|put on|start|listen to) (.+)$"
     )
+
+    // Hungarian patterns, written without accents (see [normalize]).
+    private val trailingPoliteness = Regex(" (?:kerlek|legyszi|legyszives|legy szives)$")
+
+    private const val HU_PLAY_VERB =
+        "(?:jatszd(?: le)?|inditsd(?: el)?|tedd be|keverd(?: meg)?|hallgassuk meg)"
+
+    private val huPlaylistNamed = Regex(
+        "^$HU_PLAY_VERB (?:(?:a )?(?:dalokat|szamokat|zeneket|mindent) )?(?:a |az )?(?:sajat )?(.+?) (?:nevu |cimu )?(?:lejatszasi )?(?:listat|listamat|listankat|listajat|listarol|listambol|listabol)$"
+    )
+
+    private val huPlaylistKeyword = Regex(
+        "^$HU_PLAY_VERB (?:a |az )?(?:lejatszasi )?listat (?:amelynek a neve |aminek a neve )?(.+)$"
+    )
+
+    private val huPlaylistNoun = Regex(
+        "^(?:a |az )?(?:sajat )?(.+?) (?:lejatszasi )?listam? (?:lejatszasa|inditasa)$"
+    )
+
+    private val huLoopOff = Regex(
+        "^(?:ismetles (?:ki|le|kikapcsolasa)|kapcsold ki az ismetlest|allitsd le az ismetlest|ne ismetelj|nincs ismetles)$"
+    )
+
+    private val huLoopSong = Regex(
+        "^(?:(?:ismeteld|ismetles)(?: (?:ezt|ezt a|a|az aktualis|a mostani))? (?:dalt|szamot|dal|szam)|dal ismetlese|ismeteld ezt)$"
+    )
+
+    private val huLoopQueue = Regex(
+        "^(?:(?:ismeteld|ismetles)(?: (?:a |az )?(?:egesz |teljes )?(?:listat|lista|varolistat|varolista|mindet|osszeset|mindent))?|kapcsold be az ismetlest|ismetles be(?:kapcsolasa)?)$"
+    )
+
+    private val huReplay = Regex(
+        "^(?:ujra|ujrajatszas|jatszd (?:le )?ujra|meg egyszer|elolrol|kezdd (?:elolrol|ujra)|inditsd ujra(?: a dalt)?|ujrainditas)$"
+    )
+
+    private val huShuffle = Regex(
+        "^(?:keveres(?: be)?|keverd(?: meg| ossze)?(?: (?:a |az )?(?:dalokat|szamokat|listat|varolistat|zenet|zeneket|mindent))?|kevert lejatszas|veletlenszeru(?: lejatszas| sorrend)?|veletlen sorrend|kapcsold be a keverest)$"
+    )
+
+    private val huPause = Regex(
+        "^(?:szunet|szuneteltetes|szuneteltess|szuneteltesd(?: a (?:zenet|dalt|lejatszast))?|allj(?: meg)?|alljon meg|allitsd (?:meg|le)(?: a (?:zenet|dalt|lejatszast))?|megallitas|leallitas|csend)$"
+    )
+
+    private val huResume = Regex(
+        "^(?:folytatas|folytasd(?: a (?:zenet|dalt|lejatszast))?|folytassuk|lejatszas|inditas|inditsd el|mehet|zene|jatszd(?: le)?|jatssz(?: valamit| zenet| egy kis zenet)?)$"
+    )
+
+    private val huNext = Regex(
+        "^(?:(?:a )?kovetkezo(?: dal| szam)?|kovetkezot|jatszd (?:le )?a kovetkezot|ugorj(?: tovabb| a kovetkezore)?|ugord at|atugras|tovabb|leptess(?: tovabb)?)$"
+    )
+
+    private val huPrevious = Regex(
+        "^(?:(?:az )?elozo(?: dal| szam)?|elozot|jatszd (?:le )?az elozot|vissza|menj vissza|lepj vissza|ugorj vissza|ugorj az elozore)$"
+    )
+
+    private val huPlayPrefix = Regex(
+        "^(?:jatszd le|jatszd|jatssz|inditsd el|tedd be|hallgassuk meg|halljuk|szeretnem hallani) (.+)$"
+    )
+
+    /** Words that cannot be a playlist name on their own ("keverd meg a listat"). */
+    private val notAPlaylistName = setOf("a", "az", "egy", "ezt", "azt", "sajat", "lejatszasi")
 
     /**
      * True when the utterance starts with a wake word ("Hello" or "RiPlay").
@@ -212,22 +323,23 @@ object VoiceCommandParser {
 
     fun parse(rawInput: String): VoiceCommand {
         val text = stripPoliteness(stripWakeWord(normalize(rawInput)))
+            .replace(trailingPoliteness, "")
         if (text.isEmpty()) return VoiceCommand.Unknown
 
         classifyPlaylist(text)?.let { return it }
 
-        if (loopOff.any { it.matches(text) }) return VoiceCommand.LoopOff
-        if (loopSong.any { it.matches(text) }) return VoiceCommand.LoopSong
-        if (loopQueue.any { it.matches(text) }) return VoiceCommand.LoopQueue
-        if (replay.matches(text)) return VoiceCommand.Replay
-        if (shuffle.any { it.matches(text) }) return VoiceCommand.Shuffle
-        if (pause.matches(text)) return VoiceCommand.Pause
-        if (resume.matches(text)) return VoiceCommand.Resume
-        if (next.matches(text)) return VoiceCommand.Next
-        if (previous.matches(text)) return VoiceCommand.Previous
+        if (loopOff.any { it.matches(text) } || huLoopOff.matches(text)) return VoiceCommand.LoopOff
+        if (loopSong.any { it.matches(text) } || huLoopSong.matches(text)) return VoiceCommand.LoopSong
+        if (loopQueue.any { it.matches(text) } || huLoopQueue.matches(text)) return VoiceCommand.LoopQueue
+        if (replay.matches(text) || huReplay.matches(text)) return VoiceCommand.Replay
+        if (shuffle.any { it.matches(text) } || huShuffle.matches(text)) return VoiceCommand.Shuffle
+        if (pause.matches(text) || huPause.matches(text)) return VoiceCommand.Pause
+        if (resume.matches(text) || huResume.matches(text)) return VoiceCommand.Resume
+        if (next.matches(text) || huNext.matches(text)) return VoiceCommand.Next
+        if (previous.matches(text) || huPrevious.matches(text)) return VoiceCommand.Previous
         if (playAlone.matches(text)) return VoiceCommand.Resume
 
-        val playQuery = playPrefix.find(text)?.groupValues?.getOrNull(1)
+        val playQuery = (playPrefix.find(text) ?: huPlayPrefix.find(text))?.groupValues?.getOrNull(1)
         val query = playQuery?.let(::cleanSongQuery)
         if (!query.isNullOrEmpty()) return VoiceCommand.PlaySong(query)
 
@@ -237,11 +349,14 @@ object VoiceCommandParser {
     private fun classifyPlaylist(text: String): VoiceCommand.PlayPlaylist? {
         val name = (playlistFrom.find(text)?.groupValues?.getOrNull(1)
             ?: playlistDirect.find(text)?.groupValues?.getOrNull(1)
-            ?: playlistKeyword.find(text)?.groupValues?.getOrNull(1))
+            ?: playlistKeyword.find(text)?.groupValues?.getOrNull(1)
+            ?: huPlaylistNamed.find(text)?.groupValues?.getOrNull(1)
+            ?: huPlaylistKeyword.find(text)?.groupValues?.getOrNull(1)
+            ?: huPlaylistNoun.find(text)?.groupValues?.getOrNull(1))
             ?.trim()
             ?.trim('\'', '"')
             ?.trim()
-        return if (name.isNullOrEmpty()) null else VoiceCommand.PlayPlaylist(name)
+        return if (name.isNullOrEmpty() || name in notAPlaylistName) null else VoiceCommand.PlayPlaylist(name)
     }
 
     private fun cleanSongQuery(raw: String): String {
@@ -258,8 +373,20 @@ object VoiceCommandParser {
                 .removePrefix("track named ")
                 .removePrefix("called ")
                 .removePrefix("named ")
+                // Hungarian articles and "the song ..." forms.
+                .removePrefix("az ")
+                .removePrefix("egy ")
+                .removePrefix("dalt ")
+                .removePrefix("szamot ")
             query = if (stripped == query) break else stripped.trim()
         }
+        // "jatszd le a Faded cimu dalt" -> "faded"
+        query = query
+            .removeSuffix(" kerlek")
+            .removeSuffix(" cimu dalt")
+            .removeSuffix(" cimu szamot")
+            .removeSuffix(" cimu dalat")
+            .trim()
         // "play the song faded" -> "faded", but keep titles such as "Song 2".
         val songWord = Regex("^(?:song|track) (.+)$").find(query)
         if (songWord != null) {
@@ -270,8 +397,7 @@ object VoiceCommandParser {
     }
 
     private fun normalize(input: String): String =
-        input
-            .lowercase()
+        foldDiacritics(input.lowercase())
             .replace('\u2019', '\'')
             .replace("'", "")
             .replace(Regex("[^a-z0-9\\s]"), " ")
@@ -379,12 +505,18 @@ object VoiceNameMatcher {
     }
 
     private fun normalizeName(value: String): String =
-        value
-            .lowercase()
+        foldDiacritics(value.lowercase())
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
 }
+
+/**
+ * Removes accents instead of dropping the accented letters: "előző" becomes
+ * "elozo" and "Beyoncé" becomes "beyonce" (previously "el z" and "beyonc").
+ */
+internal fun foldDiacritics(value: String): String =
+    Normalizer.normalize(value, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "")
 
 private fun levenshtein(a: String, b: String): Int {
     if (a == b) return 0
