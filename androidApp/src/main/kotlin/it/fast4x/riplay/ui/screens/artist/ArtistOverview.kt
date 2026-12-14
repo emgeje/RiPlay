@@ -1,7 +1,6 @@
 package it.fast4x.riplay.ui.screens.artist
 
 import android.annotation.SuppressLint
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -108,6 +107,8 @@ import it.fast4x.riplay.ui.components.CustomModalBottomSheet
 import it.fast4x.riplay.ui.components.LocalGlobalSheetState
 import it.fast4x.riplay.ui.components.SwipeablePlaylistItem
 import it.fast4x.riplay.ui.components.themed.AutoResizeText
+import it.fast4x.riplay.ui.components.themed.Menu
+import it.fast4x.riplay.ui.components.themed.MenuEntry
 import it.fast4x.riplay.ui.components.themed.FontSizeRange
 import it.fast4x.riplay.ui.components.themed.HeaderIconButton
 import it.fast4x.riplay.ui.components.themed.MultiFloatingActionsContainer
@@ -134,7 +135,9 @@ import it.fast4x.riplay.utils.isLandscape
 import it.fast4x.riplay.ui.styling.secondary
 import it.fast4x.riplay.ui.styling.semiBold
 import it.fast4x.riplay.ui.components.themed.ExternalLinksSection
-import it.fast4x.riplay.ui.components.themed.FastPlayActionsBar
+import it.fast4x.riplay.ui.components.themed.ExpandableQuotedText
+import it.fast4x.riplay.ui.components.themed.HeaderAction
+import it.fast4x.riplay.ui.components.themed.HeaderActionsBar
 import it.fast4x.riplay.ui.components.themed.InfoBar
 import it.fast4x.riplay.ui.components.themed.KeywordChips
 import it.fast4x.riplay.ui.components.themed.LayoutWithAdaptiveThumbnail
@@ -148,6 +151,7 @@ import it.fast4x.riplay.utils.forcePlay
 import it.fast4x.riplay.utils.forcePlayFromBeginning
 import it.fast4x.riplay.utils.isPrimaryAction
 import it.fast4x.riplay.utils.YouTubeSyncQueue
+import it.fast4x.riplay.utils.insertOrUpdateBlacklist
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.android.awaitFrame
@@ -218,8 +222,6 @@ fun ArtistOverview(
     val hapticFeedback = LocalHapticFeedback.current
     val parentalControlEnabled = appSettings.parentalControlEnabled
     val menuState = LocalGlobalSheetState.current
-
-    var readMore by remember { mutableStateOf(false) }
 
     var showFastShare by remember { mutableStateOf(false) }
 
@@ -526,13 +528,34 @@ fun ArtistOverview(
                             }
                         )
 
-                        FastPlayActionsBar(
-                            playButtonFocusRequester = playActionsFocusRequester,
+
+                    }
+
+                    artistPage?.subscribers?.let {
+                        Row(
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .fillMaxWidth(.5f)
-                                .align(Alignment.BottomCenter)
-                                .padding(bottom = 50.dp),
-                            onPlayNowClick = {
+                                .fillMaxWidth()
+                        ) {
+                            BasicText(
+                                text = String.format(
+                                    stringResource(R.string.artist_subscribers),
+                                    it
+                                ),
+                                style = typography().xs.semiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    HeaderActionsBar(
+                        modifier = Modifier.padding(top = 10.dp, bottom = 8.dp),
+                        primaryFocusRequester = playActionsFocusRequester,
+                        primary = HeaderAction(
+                            icon = R.drawable.play_now,
+                            label = stringResource(R.string.play_now),
+                            onClick = {
                                 CoroutineScope(Dispatchers.IO).launch {
                                     artistPage?.sections?.firstOrNull { sec -> sec.items.firstOrNull() is Environment.SongItem }
                                         .let {
@@ -556,60 +579,8 @@ fun ArtistOverview(
                                                     }
                                             }
                                 }
-                            },
-                            onShufflePlayClick = {
-                                CoroutineScope(Dispatchers.IO).launch {
-                                    artistPage?.sections?.firstOrNull { sec -> sec.items.firstOrNull() is Environment.SongItem }
-                                        .let {
-                                            songsBrowseId = it?.moreEndpoint?.browseId.toString()
-                                            songsParams = it?.moreEndpoint?.params.toString()
-                                        }
-                                    if (songsBrowseId.isNotEmpty())
-                                        EnvironmentExt.getArtistItemsPage(
-                                            BrowseEndpoint(
-                                                browseId = songsBrowseId,
-                                                params = songsParams
-                                            )
-                                        ).completed().getOrNull()
-                                            ?.items
-                                            ?.map { it as Environment.SongItem }
-                                            ?.map { it.asMediaItem }
-                                            .let {
-                                                if (it != null)
-                                                    withContext(Dispatchers.Main) {
-                                                        binder?.hybridPlayer?.forcePlayFromBeginning(it.shuffled())
-                                                    }
-                                            }
-                                }
                             }
                         )
-
-                    }
-
-                    artistPage?.subscribers?.let {
-                        Row(
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                        ) {
-                            BasicText(
-                                text = String.format(
-                                    stringResource(R.string.artist_subscribers),
-                                    it
-                                ),
-                                style = typography().xs.semiBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .padding(top = 10.dp, bottom = 8.dp)
-                            .fillMaxWidth()
                     ) {
                         SecondaryTextButton(
                             text = if (artist?.bookmarkedAt == null) stringResource(R.string.follow) else stringResource(
@@ -718,22 +689,56 @@ fun ArtistOverview(
                             )
                         }
 
-                        artistPage?.radioEndpoint?.let { endpoint ->
+                        // Menu dell'artista: da qui si può aggiungere l'artista
+                        // online alla blacklist (l'entità è già persistita sopra).
+                        artist?.let { currentArtist ->
                             HeaderIconButton(
-                                icon = R.drawable.radio,
-                                enabled = true,
+                                icon = R.drawable.ellipsis_horizontal,
                                 color = colorPalette().text,
                                 onClick = {
-                                    binder?.stopRadio()
-                                    binder?.playRadio(endpoint)
+                                    menuState.display {
+                                        val artistThumbnailSizeDp = Dimensions.thumbnails.song + 20.dp
+                                        Menu {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(end = 12.dp)
+                                            ) {
+                                                ArtistItem(
+                                                    artist = currentArtist,
+                                                    thumbnailSizePx = artistThumbnailSizeDp.px,
+                                                    thumbnailSizeDp = artistThumbnailSizeDp,
+                                                    disableScrollingText = disableScrollingText,
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            artistPage?.radioEndpoint?.let { endpoint ->
+                                                MenuEntry(
+                                                    icon = R.drawable.radio,
+                                                    text = stringResource(R.string.radio),
+                                                    onClick = {
+                                                        menuState.hide()
+                                                        binder?.stopRadio()
+                                                        binder?.playRadio(endpoint)
+                                                    }
+                                                )
+                                            }
+                                            MenuEntry(
+                                                icon = R.drawable.alert_circle,
+                                                text = stringResource(R.string.add_to_blacklist),
+                                                onClick = {
+                                                    menuState.hide()
+                                                    insertOrUpdateBlacklist(currentArtist)
+                                                }
+                                            )
+                                        }
+                                    }
                                 },
                                 onLongClick = {
                                     SmartMessage(
-                                        context.resources.getString(R.string.info_start_radio),
+                                        context.resources.getString(R.string.add_to_blacklist),
                                         context = context
                                     )
-                                },
-
+                                }
                             )
                         }
 
@@ -745,12 +750,11 @@ fun ArtistOverview(
                         modifier = Modifier
                             .background(colorPalette().background1.copy(alpha = 0.7f))
                     ) {
+                        // Sezione sempre visibile (niente più collapse): il titolo
+                        // fa da header come "Songs"/"Library". La bio è clampata
+                        // con "Leggi tutto" interno (ExpandableQuotedText).
                         Title(
                             title = stringResource(R.string.title_info_and_community),
-                            icon = if (readMore) R.drawable.chevron_up else R.drawable.chevron_down,
-                            onClick = {
-                                readMore = !readMore
-                            },
                         )
                         Column(
                             modifier = Modifier
@@ -768,10 +772,6 @@ fun ArtistOverview(
                                 modifier = Modifier
                                     .padding(bottom = 8.dp)
                                     .fillMaxWidth()
-                                    .tvFocusRing(focusedScale = 1f)
-                                    .clickable {
-                                        readMore = !readMore
-                                    }
                             ) {
                                 RatingBar(artist?.rating, 0)
                                 if (artist?.rating != null)
@@ -781,7 +781,7 @@ fun ArtistOverview(
                                     InfoBar(artist?.beginYear.toString(), artist?.countryCode)
                             }
 
-                            AnimatedVisibility(readMore && artist?.keywords?.isNotEmpty() == true) {
+                            if (artist?.keywords?.isNotEmpty() == true) {
                                 artist?.keywords?.let { keywords ->
                                     Column(
                                         modifier = Modifier
@@ -798,7 +798,7 @@ fun ArtistOverview(
                                 }
                             }
 
-                            AnimatedVisibility(readMore && artist?.links?.isNotEmpty() == true) {
+                            if (artist?.links?.isNotEmpty() == true) {
                                 Column(
                                     modifier = Modifier
                                         .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -813,7 +813,7 @@ fun ArtistOverview(
                             }
 
                             val artistBio = (artist?.wikipediaBio ?: artistPage?.description)?.cleanWikipediaText()
-                            AnimatedVisibility(readMore && artistBio?.isNotEmpty() == true) {
+                            if (!artistBio.isNullOrEmpty()) {
                                 Column(
                                     modifier = Modifier
                                         .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -823,45 +823,16 @@ fun ArtistOverview(
                                         color = colorPalette().text,
                                         style = typography().xs.semiBold,
                                     )
-                                    artistBio?.let { description ->
-                                        Row(
-                                            modifier = Modifier
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                                        ) {
-
-                                            BasicText(
-                                                text = "“",
-                                                style = typography().xxs.semiBold,
-                                                modifier = Modifier
-                                                    .offset(y = (-8).dp)
-                                                    .align(Alignment.Top)
-                                            )
-
-                                            BasicText(
-                                                text = description,
-                                                style = typography().xxs.secondary.align(TextAlign.Justify),
-                                                modifier = Modifier
-                                                    .padding(horizontal = 8.dp)
-                                                    .weight(1f)
-                                            )
-                                            BasicText(
-                                                text = "„",
-                                                style = typography().xxs.semiBold,
-                                                modifier = Modifier
-                                                    .offset(y = 4.dp)
-                                                    .align(Alignment.Bottom)
-                                            )
-
-                                        }
-                                    }
+                                    ExpandableQuotedText(
+                                        text = artistBio,
+                                        style = typography().xxs.secondary.align(TextAlign.Justify),
+                                    )
                                 }
                             }
 
                             // ZoundHub: dettagli del segnale AI dell'artista
-                            AnimatedVisibility(readMore && zoundHubMatch != null) {
-                                zoundHubMatch?.let {
-                                    ZoundHubArtistSection(match = it)
-                                }
+                            zoundHubMatch?.let {
+                                ZoundHubArtistSection(match = it)
                             }
 
                             // ZoundHub: "Suggerisci artista" — apre il form GitHub
@@ -871,7 +842,7 @@ fun ArtistOverview(
                             // ZoundHub); se assente parte il dialog di risoluzione
                             // (Wikidata automatica + ricerca manuale nel browser con
                             // incolla-URL), e l'ID confermato viene salvato nel db.
-                            AnimatedVisibility(visible = readMore && zoundHubMatch == null) {
+                            if (zoundHubMatch == null) {
                                 Row(
                                     horizontalArrangement = Arrangement.Center,
                                     modifier = Modifier

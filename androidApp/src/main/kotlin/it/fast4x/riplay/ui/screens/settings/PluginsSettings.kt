@@ -151,8 +151,9 @@ fun PluginsSettings(navController: NavController) {
     // composable e non può chiamare stringResource.
     val installedTitle = stringResource(R.string.settings_plugins_installed)
     val availableTitle = stringResource(R.string.settings_plugins_available)
+    val availableEmptyTitle = stringResource(R.string.settings_plugins_available_empty)
+    val noResultsText = stringResource(R.string.no_results_found)
     val loadingText = stringResource(R.string.settings_plugins_loading)
-    val emptyTitle = stringResource(R.string.settings_plugins_empty_title)
     val docsHint = stringResource(R.string.settings_plugins_click_to_visit_the_github_plugins_page)
     val catalogTitle = stringResource(R.string.settings_plugins_catalog)
     val docsTitle = stringResource(R.string.settings_plugins_docs)
@@ -234,39 +235,36 @@ fun PluginsSettings(navController: NavController) {
                 }
             }
 
-            if (available.isNotEmpty()) {
+            if (!(state.isLoading && state.plugins.isEmpty())) {
                 settingsGroupHeader(title = availableTitle)
                 settingsGroupCard {
-                    available.forEachIndexed { index, plugin ->
-                        if (index > 0) SettingsGroupDivider()
-                        PluginCard(
-                            plugin = plugin,
-                            canOpen = false,
-                            canInstall = policy.canInstallAndUpdate,
-                            canUninstall = false,
-                            installState = installStates[plugin.id],
-                            onToggle = {},
-                            onOpen = {},
-                            onInstall = { pendingAction = PendingPluginAction.Install(plugin) },
-                            onRemove = {},
-                            onGet = { plugin.repoUrl?.let { uriHandler.openUri(it) } }
+                    if (available.isEmpty()) {
+                        SettingsEntry(
+                            title = if (search.input.isBlank()) availableEmptyTitle else noResultsText,
+                            text = "",
+                            onClick = {}
                         )
+                    } else {
+                        available.forEachIndexed { index, plugin ->
+                            if (index > 0) SettingsGroupDivider()
+                            PluginCard(
+                                plugin = plugin,
+                                canOpen = false,
+                                canInstall = policy.canInstallAndUpdate,
+                                canUninstall = false,
+                                installState = installStates[plugin.id],
+                                onToggle = {},
+                                onOpen = {},
+                                onInstall = { pendingAction = PendingPluginAction.Install(plugin) },
+                                onRemove = {},
+                                onGet = { plugin.repoUrl?.let { uriHandler.openUri(it) } }
+                            )
+                        }
                     }
                 }
             }
 
-            if (!state.isLoading && state.plugins.isEmpty()) {
-                settingsGroupCard {
-                    SettingsEntry(
-                        title = emptyTitle,
-                        text = docsHint,
-                        icon = R.drawable.ic_plugin,
-                        showChevron = true,
-                        onClick = { uriHandler.openUri(PLUGINS_DOCS_URL) }
-                    )
-                }
-            }
-
+            if (search.matchesAny(R.string.settings_plugins_catalog, R.string.settings_plugins_docs, R.string.settings_plugins_click_to_visit_the_github_plugins_page, R.string.settings_plugins_refresh)) {
             settingsGroupHeader(title = catalogTitle)
             settingsGroupCard {
                 SettingsEntry(
@@ -283,6 +281,7 @@ fun PluginsSettings(navController: NavController) {
                     icon = R.drawable.refresh,
                     onClick = { viewModel.load(enabledIds, force = true) }
                 )
+            }
             }
 
             if (hiddenText != null) {

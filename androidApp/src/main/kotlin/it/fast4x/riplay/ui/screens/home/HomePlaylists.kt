@@ -96,7 +96,6 @@ import it.fast4x.riplay.data.models.SongArtistMap
 import it.fast4x.riplay.ui.components.PullToRefreshBox
 import it.fast4x.riplay.ui.components.themed.IDialog
 import it.fast4x.riplay.ui.components.themed.Search
-import it.fast4x.riplay.ui.components.navigation.header.TabToolBar
 import it.fast4x.riplay.ui.components.tab.ImportSongsFromSpotifyCSV
 import it.fast4x.riplay.ui.components.tab.ImportPlaylistFromSpotifyUrlDialog
 import it.fast4x.riplay.ui.components.tab.ItemSize
@@ -121,7 +120,10 @@ import it.fast4x.riplay.ui.components.themed.EnumsMenu
 import it.fast4x.riplay.ui.components.themed.HeaderIconButton
 import it.fast4x.riplay.ui.components.themed.ChoiceMenu
 import it.fast4x.riplay.ui.components.themed.ChoiceOption
+import it.fast4x.riplay.ui.components.themed.ControlBar
 import it.fast4x.riplay.ui.components.themed.ControlChip
+import it.fast4x.riplay.ui.components.themed.HeaderActionsBar
+import it.fast4x.riplay.ui.components.tab.toolbar.asHeaderAction
 import it.fast4x.riplay.ui.components.themed.NewPlaylistDialog
 import it.fast4x.riplay.ui.components.themed.PlaylistsItemMenu
 import it.fast4x.riplay.ui.components.themed.ExternalImportResultDialog
@@ -140,6 +142,7 @@ import it.fast4x.riplay.utils.addNext
 import it.fast4x.riplay.utils.cleanOnDeviceName
 import it.fast4x.riplay.utils.forcePlayFromBeginning
 import it.fast4x.riplay.utils.insertOrUpdateBlacklist
+import it.fast4x.riplay.utils.isBlacklisted
 import it.fast4x.riplay.utils.typography
 import it.fast4x.riplay.utils.viewTypeToolbutton
 import it.fast4x.riplay.utils.YouTubeSyncQueue
@@ -279,10 +282,11 @@ fun HomePlaylists(
         }
     }
 
-    val blacklistIds by remember {
-        Database.blacklisted(listOf(BlacklistType.Playlist.name))
-            .map { list -> list.mapTo(hashSetOf()) { it.path } }
-    }.collectAsStateWithLifecycle(initialValue = emptySet())
+    // La blacklist delle playlist locali usa il tipo Playlist; le "playlist"
+    // on-device sono cartelle e vengono salvate con tipo Folder.
+    val blacklistEntries by remember {
+        Database.blacklisted(listOf(BlacklistType.Playlist.name, BlacklistType.Folder.name))
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     fun PlaylistPreview.matchesType(type: PlaylistType): Boolean  {
         val listPrefix = when (playlistType) {
@@ -300,11 +304,21 @@ fun HomePlaylists(
         }
     }
 
-    val itemsOnDisplay = remember(items, search.input, blacklistIds, playlistType) {
+    val itemsOnDisplay = remember(items, search.input, blacklistEntries, playlistType) {
         val q = search.input
         items.asSequence()
             .filter { q.isBlank() || it.playlist.name.contains(q, true) }
-            .filter { it.playlist.id.toString() !in blacklistIds }
+            .filter { preview ->
+                when {
+                    // Playlist on-device: la blacklist salva il path della cartella
+                    // (type Folder), non l'id (indice instabile) della playlist.
+                    preview.isOnDevice || preview.folder != null ->
+                        !blacklistEntries.isBlacklisted(BlacklistType.Folder, preview.folder)
+                    else ->
+                        !blacklistEntries.isBlacklisted(BlacklistType.Playlist, preview.playlist.id.toString()) &&
+                                !blacklistEntries.isBlacklisted(BlacklistType.Playlist, preview.playlist.browseId)
+                }
+            }
             .filter { it.matchesType(playlistType) }
             .toList()
     }
@@ -725,10 +739,6 @@ fun HomePlaylists(
             Database.playlistPreviews(sortBy, sortOrder).collect { items = it }
     }
 
-    val blacklisted = remember {
-        Database.blacklisted(listOf(BlacklistType.Playlist.name))
-    }.collectAsState(initial = null, context = Dispatchers.IO)
-
     val showPinnedPlaylists = appSettings.showPinnedPlaylists
     val showMonthlyPlaylists = appSettings.showMonthlyPlaylists
     val showPipedPlaylists = appSettings.showPipedPlaylists
@@ -841,15 +851,9 @@ fun HomePlaylists(
                 }
 
                 // 2. Control Bar Unificata
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                ControlBar(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Spacer(modifier = Modifier.weight(1f))
-
                     // Filtra per (tipo)
                     ControlChip(
                         iconId = R.drawable.playlist,
@@ -872,8 +876,6 @@ fun HomePlaylists(
                             }
                         }
                     )
-
-                    Spacer(modifier = Modifier.width(8.dp))
 
                     // Ordinamento
                     ControlChip(
@@ -899,14 +901,20 @@ fun HomePlaylists(
 
                 }
 
-                // 3. Toolbar
-                val buttons = mutableListOf(
-                    search, shuffle, newPlaylistDialog, importButton, itemSize, viewType
-                ).apply {
-                    if (playlistType == PlaylistType.OnDevicePlaylist)
-                        add(toggleOndeviceFolderName)
-                }
-                TabToolBar.Buttons(buttons)
+                // 3. Action Toolbar
+                HeaderActionsBar(
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    primary = shuffle.asHeaderAction(),
+                    secondary = listOf(search.asHeaderAction()),
+                    overflow = listOfNotNull(
+                        newPlaylistDialog.asHeaderAction(),
+                        importButton.asHeaderAction(),
+                        itemSize.asHeaderAction(),
+                        viewType.asHeaderAction(),
+                        if (playlistType == PlaylistType.OnDevicePlaylist)
+                            toggleOndeviceFolderName.asHeaderAction() else null
+                    )
+                )
 
                 // 4. Search Bar
                 search.SearchBar(this)

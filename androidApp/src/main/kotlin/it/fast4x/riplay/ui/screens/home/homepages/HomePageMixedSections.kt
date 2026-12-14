@@ -93,6 +93,8 @@ import it.fast4x.riplay.utils.colorPalette
 import it.fast4x.riplay.utils.navigateOnline
 import it.fast4x.riplay.utils.playOnline
 import it.fast4x.riplay.utils.insertOrUpdateBlacklist
+import it.fast4x.riplay.utils.isBlacklisted
+import it.fast4x.riplay.enums.BlacklistType
 import it.fast4x.riplay.utils.typography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -155,18 +157,18 @@ fun HomePageMixedSections(
         value = withContext(Dispatchers.Default) {
             relatedInit?.copy(
                 songs = relatedInit.songs?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 artists = relatedInit.artists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 playlists = relatedInit.playlists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                 },
                 albums = relatedInit.albums?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 }
             )
@@ -285,11 +287,6 @@ fun HomePageMixedSections(
                                                     menuState.hide()
                                                 },
                                                 mediaItem = song.asMediaItem,
-                                                onRemoveFromQuickPicks = {
-                                                    coroutineScope.launch {
-                                                        Database.clearEventsFor(song.id)
-                                                    }
-                                                },
                                                 onInfo = {
                                                     navController.navigate("${NavRoutes.videoOrSongInfo.name}/${song.id}")
                                                 },
@@ -608,7 +605,7 @@ fun MoodAndGenresPart(
         value = withContext(Dispatchers.Default) {
             discoverPageInit?.copy(
                 newReleaseAlbums = discoverPageInit.newReleaseAlbums.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
             )
@@ -617,7 +614,7 @@ fun MoodAndGenresPart(
 
     val localMonthlyPlaylists by remember(localMonthlyPlaylists) { mutableStateOf(
         localMonthlyPlaylists.filter { item ->
-                blacklisted.value?.map { it.path }?.contains(item.playlist.id.toString()) == false
+                !blacklisted.value.isBlacklisted(BlacklistType.Playlist, item.playlist.id.toString())
             }
         )
     }
@@ -630,22 +627,22 @@ fun MoodAndGenresPart(
         value = withContext(Dispatchers.Default) {
             chartsPageInit?.copy(
                 playlists = chartsPageInit.playlists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                 },
                 songs = chartsPageInit.songs?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 artists = chartsPageInit.artists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 videos = chartsPageInit.videos?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 trending = chartsPageInit.trending?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 }
             )
@@ -999,7 +996,7 @@ fun ForYouPart(
 
                 LazyRow(contentPadding = endPaddingValues) {
                     items(sectionItemsAiFiltered.filter { item ->
-                        blacklisted.value?.map { bl -> bl.path }?.contains(item?.key) == false
+                        !blacklisted.value.isBlacklisted(item)
                     }) { item ->
                         when (item) {
                             is Environment.SongItem -> {

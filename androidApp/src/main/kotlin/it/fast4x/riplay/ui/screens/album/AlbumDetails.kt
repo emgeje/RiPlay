@@ -6,7 +6,6 @@ import androidx.compose.ui.focus.FocusRequester
 import it.fast4x.riplay.data.insert
 import it.fast4x.riplay.data.insertMediaItem
 import android.annotation.SuppressLint
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -116,6 +115,7 @@ import it.fast4x.riplay.ui.styling.px
 import it.fast4x.riplay.utils.addNext
 import it.fast4x.riplay.ui.styling.align
 import it.fast4x.riplay.utils.asMediaItem
+import it.fast4x.riplay.utils.asSong
 import it.fast4x.riplay.ui.styling.center
 import it.fast4x.riplay.ui.styling.color
 import it.fast4x.riplay.utils.applyIf
@@ -148,7 +148,9 @@ import it.fast4x.riplay.services.playback.MediaLibraryServiceCallback
 import it.fast4x.riplay.utils.typography
 import it.fast4x.riplay.ui.components.PullToRefreshBox
 import it.fast4x.riplay.ui.components.themed.ExternalLinksSection
-import it.fast4x.riplay.ui.components.themed.FastPlayActionsBar
+import it.fast4x.riplay.ui.components.themed.ExpandableQuotedText
+import it.fast4x.riplay.ui.components.themed.HeaderAction
+import it.fast4x.riplay.ui.components.themed.HeaderActionsBar
 import it.fast4x.riplay.ui.components.themed.InfoBar
 import it.fast4x.riplay.ui.components.themed.KeywordChips
 import it.fast4x.riplay.extensions.smoothloader.Loader
@@ -165,12 +167,20 @@ import it.fast4x.riplay.utils.globalContext
 import it.fast4x.riplay.utils.mediaItemSetLiked
 import it.fast4x.riplay.utils.isPrimaryAction
 import it.fast4x.riplay.utils.YouTubeSyncQueue
+import it.fast4x.riplay.utils.insertOrUpdateBlacklist
 import kotlinx.coroutines.android.awaitFrame
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import timber.log.Timber
 import kotlin.time.Duration.Companion.milliseconds
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import it.fast4x.riplay.enums.ExportType
+import it.fast4x.riplay.extensions.exporter.Exporter
+import java.text.SimpleDateFormat
+import java.util.Date
 
 @ExperimentalSerializationApi
 @OptIn(ExperimentalMaterial3Api::class)
@@ -409,6 +419,49 @@ fun AlbumDetails(
         mutableStateOf(false)
     }
 
+    // Export CSV dell'album (stesso flusso usato dalle playlist locali)
+    var isExporting by rememberSaveable { mutableStateOf(false) }
+    var plistName by remember { mutableStateOf(album?.title ?: "") }
+
+    val exportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportType.CSV.mimeExport)) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+
+            coroutineScope.launch(Dispatchers.IO) {
+                Exporter.exportTo(
+                    ExportType.CSV,
+                    context,
+                    uri,
+                    if (listMediaItems.isEmpty()) songs else listMediaItems.map { it.asSong },
+                    browseId,
+                    plistName
+                )
+            }
+        }
+
+    if (isExporting) {
+        InputTextDialog(
+            onDismiss = { isExporting = false },
+            title = stringResource(R.string.enter_the_playlist_name),
+            value = album?.title ?: albumPage?.album?.title ?: "",
+            placeholder = stringResource(R.string.enter_the_playlist_name),
+            setValue = { text ->
+                plistName = text
+                try {
+                    @SuppressLint("SimpleDateFormat")
+                    val dateFormat = SimpleDateFormat("yyyyMMddHHmmss")
+                    exportLauncher.launch("RMAlbum_${text.take(20)}_${dateFormat.format(Date())}")
+                } catch (e: ActivityNotFoundException) {
+                    SmartMessage(
+                        context.resources.getString(R.string.info_not_find_app_create_doc),
+                        type = PopupType.Warning,
+                        context = context
+                    )
+                }
+            }
+        )
+    }
+
     var showSelectDialog by remember {
         mutableStateOf(false)
     }
@@ -531,8 +584,6 @@ fun AlbumDetails(
             lazyListState.scrollToItem(nowPlayingItem, 1)
         scrollToNowPlaying = false
     }
-
-    var readMore by remember { mutableStateOf(false) }
 
     var showFastShare by remember { mutableStateOf(false) }
     var showDirectFastShare by remember { mutableStateOf(false) }
@@ -691,29 +742,6 @@ fun AlbumDetails(
                                         }
                                     )
 
-                                    FastPlayActionsBar(
-                                        playButtonFocusRequester = playActionsFocusRequester,
-                                        modifier = Modifier
-                                            .fillMaxWidth(.5f)
-                                            .align(Alignment.BottomCenter)
-                                            .padding(bottom = 50.dp),
-                                        onPlayNowClick = {
-                                            binder?.stopRadio()
-                                            binder?.hybridPlayer?.forcePlayFromBeginning(
-                                                songs
-                                                    .map(Song::asMediaItem)
-                                            )
-                                        },
-                                        onShufflePlayClick = {
-                                            binder?.stopRadio()
-                                            binder?.hybridPlayer?.forcePlayFromBeginning(
-                                                songs
-                                                    .shuffled()
-                                                    .map(Song::asMediaItem)
-                                            )
-                                        }
-                                    )
-
                                 } else {
                                     Column(
                                         verticalArrangement = Arrangement.Center,
@@ -773,12 +801,33 @@ fun AlbumDetails(
                             key = "actions",
                             contentType = 0
                         ) {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceAround,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .padding(top = 10.dp)
-                                    .fillMaxWidth()
+                            HeaderActionsBar(
+                                modifier = Modifier.padding(top = 10.dp),
+                                primaryFocusRequester = playActionsFocusRequester,
+                                primary = HeaderAction(
+                                    icon = R.drawable.play_now,
+                                    label = stringResource(R.string.play_now),
+                                    enabled = songs.isNotEmpty(),
+                                    onClick = {
+                                        binder?.stopRadio()
+                                        binder?.hybridPlayer?.forcePlayFromBeginning(
+                                            songs.map(Song::asMediaItem)
+                                        )
+                                    }
+                                ),
+                                secondary = listOf(
+                                    HeaderAction(
+                                        icon = R.drawable.play_shuffle,
+                                        label = stringResource(R.string.shuffle_play),
+                                        enabled = songs.isNotEmpty(),
+                                        onClick = {
+                                            binder?.stopRadio()
+                                            binder?.hybridPlayer?.forcePlayFromBeginning(
+                                                songs.shuffled().map(Song::asMediaItem)
+                                            )
+                                        }
+                                    )
+                                )
                             ) {
                                 HeaderIconButton(
                                     modifier = Modifier.isPrimaryAction(),
@@ -877,89 +926,6 @@ fun AlbumDetails(
 
 
                                 HeaderIconButton(
-                                    icon = R.drawable.shuffle,
-                                    enabled = songs.isNotEmpty(),
-                                    color = colorPalette().text,
-                                    onClick = {
-                                        binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlayFromBeginning(
-                                            songs
-                                                .shuffled()
-                                                .map(Song::asMediaItem)
-                                        )
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.info_shuffle),
-                                            context = context
-                                        )
-                                    }
-
-                                )
-
-                                HeaderIconButton(
-                                    icon = R.drawable.radio,
-                                    enabled = true,
-                                    color = colorPalette().text,
-                                    onClick = {
-                                        binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlayFromBeginning(songs
-                                            .map(Song::asMediaItem))
-                                        binder?.setupRadio(
-                                            NavigationEndpoint.Endpoint.Watch(
-                                                videoId = songs.firstOrNull()?.id
-                                            )
-                                        )
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.info_start_radio),
-                                            context = context
-                                        )
-                                    }
-                                )
-
-                                HeaderIconButton(
-                                    icon = R.drawable.locate,
-                                    enabled = songs.isNotEmpty(),
-                                    color = if (songs.isNotEmpty()) colorPalette().text else colorPalette().textDisabled,
-                                    onClick = {
-                                        nowPlayingItem = -1
-                                        scrollToNowPlaying = false
-                                        songs
-                                            .forEachIndexed { index, song ->
-                                                if (song.asMediaItem.mediaId == binder?.hybridPlayer?.currentMediaItem?.mediaId)
-                                                    nowPlayingItem = index
-                                            }
-
-                                        if (nowPlayingItem > -1)
-                                            scrollToNowPlaying = true
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.info_find_the_song_that_is_playing),
-                                            context = context
-                                        )
-                                    }
-                                )
-
-                                HeaderIconButton(
-                                    icon = R.drawable.get_app,
-                                    enabled = songs.isNotEmpty(),
-                                    color = if (songs.isNotEmpty()) colorPalette().text else colorPalette().textDisabled,
-                                    onClick = {
-                                        showFastShare = true
-                                        showDirectFastShare = true
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.share_with_external_app),
-                                            context = context
-                                        )
-                                    }
-                                )
-
-                                HeaderIconButton(
                                     icon = R.drawable.ellipsis_horizontal,
                                     enabled = songs.isNotEmpty(),
                                     color = if (songs.isNotEmpty()) colorPalette().text else colorPalette().textDisabled,
@@ -999,6 +965,9 @@ fun AlbumDetails(
                                                         showDialogChangeAlbumCover = true
                                                     },
                                                     album = it,
+                                                    onBlacklist = {
+                                                        insertOrUpdateBlacklist(it)
+                                                    },
                                                     onPlayNext = {
                                                         if (listMediaItems.isEmpty()) {
                                                             binder?.hybridPlayer?.addNext(
@@ -1130,6 +1099,30 @@ fun AlbumDetails(
                                                         }
                                                     },
                                                     disableScrollingText = disableScrollingText,
+                                                    onExport = {
+                                                        isExporting = true
+                                                    },
+                                                    onRadio = {
+                                                        binder?.stopRadio()
+                                                        binder?.hybridPlayer?.forcePlayFromBeginning(songs
+                                                            .map(Song::asMediaItem))
+                                                        binder?.setupRadio(
+                                                            NavigationEndpoint.Endpoint.Watch(
+                                                                videoId = songs.firstOrNull()?.id
+                                                            )
+                                                        )
+                                                    },
+                                                    onLocate = {
+                                                        nowPlayingItem = -1
+                                                        scrollToNowPlaying = false
+                                                        songs
+                                                            .forEachIndexed { index, song ->
+                                                                if (song.asMediaItem.mediaId == binder?.hybridPlayer?.currentMediaItem?.mediaId)
+                                                                    nowPlayingItem = index
+                                                            }
+                                                        if (nowPlayingItem > -1)
+                                                            scrollToNowPlaying = true
+                                                    },
                                                 )
                                             }
                                         }
@@ -1145,12 +1138,11 @@ fun AlbumDetails(
                                 modifier = Modifier
                                     .background(colorPalette().background1.copy(alpha = 0.7f))
                             ) {
+                                // Sezione sempre visibile (niente più collapse): il titolo
+                                // fa da header. La descrizione è clampata con
+                                // "Leggi tutto" interno (ExpandableQuotedText).
                                 Title(
                                     title = stringResource(R.string.title_info_and_community),
-                                    icon = if (readMore) R.drawable.chevron_up else R.drawable.chevron_down,
-                                    onClick = {
-                                        readMore = !readMore
-                                    },
                                 )
                                 Column(
                                     modifier = Modifier
@@ -1162,10 +1154,6 @@ fun AlbumDetails(
                                         modifier = Modifier
                                             .padding(bottom = 8.dp)
                                             .fillMaxWidth()
-                                            .tvFocusRing(focusedScale = 1f)
-                                            .clickable {
-                                                readMore = !readMore
-                                            }
                                     ) {
                                         RatingBar(album?.rating, 0)
                                         if (album?.rating != null)
@@ -1174,7 +1162,7 @@ fun AlbumDetails(
                                         InfoBar(album?.year, null)
                                     }
 
-                                    AnimatedVisibility(readMore && album?.keywords?.isNotEmpty() == true) {
+                                    if (album?.keywords?.isNotEmpty() == true) {
                                         album?.keywords?.let { keywords ->
                                             Column(
                                                 modifier = Modifier
@@ -1191,7 +1179,7 @@ fun AlbumDetails(
                                         }
                                     }
 
-                                    AnimatedVisibility(readMore && album?.links?.isNotEmpty() == true) {
+                                    if (album?.links?.isNotEmpty() == true) {
                                         Column(
                                             modifier = Modifier
                                                 .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1206,7 +1194,7 @@ fun AlbumDetails(
                                     }
 
                                     val albumInfo = (album?.wikipediaInfo ?: albumPage?.description)?.cleanWikipediaText()
-                                    AnimatedVisibility(readMore && albumInfo?.isNotEmpty() == true) {
+                                    if (!albumInfo.isNullOrEmpty()) {
                                         Column(
                                             modifier = Modifier
                                                 .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -1216,37 +1204,10 @@ fun AlbumDetails(
                                                 color = colorPalette().text,
                                                 style = typography().xs.semiBold,
                                             )
-                                            albumInfo?.let { description ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                                ) {
-
-                                                    BasicText(
-                                                        text = "“",
-                                                        style = typography().xxs.semiBold,
-                                                        modifier = Modifier
-                                                            .offset(y = (-8).dp)
-                                                            .align(Alignment.Top)
-                                                    )
-
-                                                    BasicText(
-                                                        text = description,
-                                                        style = typography().xxs.secondary.align(TextAlign.Justify),
-                                                        modifier = Modifier
-                                                            .padding(horizontal = 8.dp)
-                                                            .weight(1f)
-                                                    )
-                                                    BasicText(
-                                                        text = "„",
-                                                        style = typography().xxs.semiBold,
-                                                        modifier = Modifier
-                                                            .offset(y = 4.dp)
-                                                            .align(Alignment.Bottom)
-                                                    )
-
-                                                }
-                                            }
+                                            ExpandableQuotedText(
+                                                text = albumInfo,
+                                                style = typography().xxs.secondary.align(TextAlign.Justify),
+                                            )
                                         }
                                     }
                                 }

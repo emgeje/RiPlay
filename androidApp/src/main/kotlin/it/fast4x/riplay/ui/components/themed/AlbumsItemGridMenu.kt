@@ -81,7 +81,10 @@ fun AlbumsItemGridMenu(
     onGoToPlaylist: ((Long) -> Unit)? = null,
     onAddToFavourites: (() -> Unit)? = null,
     disableScrollingText: Boolean,
-    onBlacklist: (() -> Unit)? = null
+    onBlacklist: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    onRadio: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null
 ) {
     val appSettingsManager = LocalAppSettingsManager.current
     val appSettings = appSettingsManager.activeSettings.collectAsStateWithLifecycle().value
@@ -474,6 +477,45 @@ fun AlbumsItemGridMenu(
                             onClick = {
                                 onDismiss()
                                 onBlacklist()
+                            }
+                        )
+                    }
+
+                    onExport?.let {
+                        GridMenuItem(
+                            icon = R.drawable.export,
+                            title = R.string.export_playlist,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onExport()
+                            }
+                        )
+                    }
+
+                    onRadio?.let {
+                        GridMenuItem(
+                            icon = R.drawable.radio,
+                            title = R.string.radio,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onRadio()
+                            }
+                        )
+                    }
+
+                    onLocate?.let {
+                        GridMenuItem(
+                            icon = R.drawable.locate,
+                            title = R.string.locate_song,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onLocate()
                             }
                         )
                     }

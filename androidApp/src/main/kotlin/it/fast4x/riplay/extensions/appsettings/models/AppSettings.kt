@@ -26,6 +26,7 @@ import it.fast4x.riplay.enums.ImportPlaylistType
 import it.fast4x.riplay.enums.Languages
 import it.fast4x.riplay.enums.LastFmScrobbleType
 import it.fast4x.riplay.enums.ListenBrainzScrobbleType
+import it.fast4x.riplay.enums.LocalHiResMode
 import it.fast4x.riplay.enums.ExoPlayerCacheLocation
 import it.fast4x.riplay.enums.ExoPlayerDiskCacheMaxSize
 import it.fast4x.riplay.enums.MaxSongs
@@ -139,6 +140,12 @@ data class AppSettings(
     val enableYtLogin: Boolean = false,
     val enableYtSync: Boolean = true,
     val isEnabledLastFM: Boolean = false,
+    // MusicBrainz (https://musicbrainz.org): pipeline di arricchimento
+    // (metadati artisti/album, relazioni, nuove uscite, raccomandazioni).
+    // Flag globale: quando OFF nessuna chiamata di rete verso MusicBrainz /
+    // Wikipedia e i worker periodici della pipeline vengono annullati.
+    // Default true per mantenere il comportamento storico.
+    val isEnabledMusicBrainz: Boolean = true,
     // ZoundHub (https://zoundhub.com): directory open source di segnali AI.
     // Abilita il badge AI su artisti/album/brani (segnale a livello ARTISTA
     // propagato alle release) e il catalogo locale con aggiornamento manuale
@@ -203,6 +210,10 @@ data class AppSettings(
     // riavvio del server (gestito da PlayerService.startObservingSettings).
     val maBridgeEnabled: Boolean = false,
     val skipSilenceEnabled: Boolean = false,
+    // Uscita audio Hi-Res (PCM float) per la riproduzione locale/WebDAV.
+    // In media3 float e catena velocità/skip-silenzio si escludono: vedi
+    // LocalHiResMode e PlayerService.createRendersFactory.
+    val localHiResMode: LocalHiResMode = LocalHiResMode.Auto,
     val stateDuration: Float = 0f,
     val stateMediaId: String = "",
     val isPauseOnVolumeZeroEnabled: Boolean = false,

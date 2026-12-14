@@ -110,13 +110,16 @@ import it.fast4x.riplay.ui.components.ShimmerHost
 import it.fast4x.riplay.ui.components.SwipeablePlaylistItem
 import it.fast4x.riplay.ui.components.themed.AutoResizeText
 import it.fast4x.riplay.ui.components.themed.ConfirmationDialog
-import it.fast4x.riplay.ui.components.themed.FastPlayActionsBar
+import it.fast4x.riplay.ui.components.themed.HeaderAction
 import it.fast4x.riplay.ui.components.themed.FloatingActionsContainerWithScrollToTop
 import it.fast4x.riplay.ui.components.themed.FontSizeRange
+import it.fast4x.riplay.ui.components.themed.HeaderActionsBar
 import it.fast4x.riplay.ui.components.themed.HeaderIconButton
 import it.fast4x.riplay.ui.components.themed.IconButton
 import it.fast4x.riplay.ui.components.themed.InputTextDialog
 import it.fast4x.riplay.ui.components.themed.LayoutWithAdaptiveThumbnail
+import it.fast4x.riplay.ui.components.themed.Menu
+import it.fast4x.riplay.ui.components.themed.MenuEntry
 import it.fast4x.riplay.extensions.smoothloader.Loader
 import it.fast4x.riplay.extensions.smoothloader.LoaderScreen
 import it.fast4x.riplay.ui.components.themed.NonQueuedMediaItemMenu
@@ -154,6 +157,7 @@ import it.fast4x.riplay.utils.isLocal
 import it.fast4x.riplay.utils.languageDestination
 import it.fast4x.riplay.utils.mediaItemSetLiked
 import it.fast4x.riplay.utils.YouTubeSyncQueue
+import it.fast4x.riplay.utils.insertOrUpdateBlacklist
 import it.fast4x.riplay.utils.typography
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -162,6 +166,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import timber.log.Timber
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import it.fast4x.riplay.enums.ExportType
+import it.fast4x.riplay.extensions.exporter.Exporter
+import java.text.SimpleDateFormat
+import java.util.Date
 
 @ExperimentalSerializationApi
 @ExperimentalTextApi
@@ -301,6 +312,49 @@ fun PlaylistSongList(
     }
 
     val coroutineScope = rememberCoroutineScope()
+
+    // Export CSV della playlist (stesso flusso usato dalle playlist locali)
+    var isExporting by rememberSaveable { mutableStateOf(false) }
+    var plistName by remember { mutableStateOf(playlistPage?.playlist?.title ?: "") }
+
+    val exportLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(ExportType.CSV.mimeExport)) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+
+            coroutineScope.launch(Dispatchers.IO) {
+                Exporter.exportTo(
+                    ExportType.CSV,
+                    context,
+                    uri,
+                    playlistSongs.map { it.asSong },
+                    browseId,
+                    plistName
+                )
+            }
+        }
+
+    if (isExporting) {
+        InputTextDialog(
+            onDismiss = { isExporting = false },
+            title = stringResource(R.string.enter_the_playlist_name),
+            value = playlistPage?.playlist?.title ?: "",
+            placeholder = stringResource(R.string.enter_the_playlist_name),
+            setValue = { text ->
+                plistName = text
+                try {
+                    @SuppressLint("SimpleDateFormat")
+                    val dateFormat = SimpleDateFormat("yyyyMMddHHmmss")
+                    exportLauncher.launch("RMPlaylist_${text.take(20)}_${dateFormat.format(Date())}")
+                } catch (e: ActivityNotFoundException) {
+                    SmartMessage(
+                        context.resources.getString(R.string.info_not_find_app_create_doc),
+                        type = PopupType.Warning,
+                        context = context
+                    )
+                }
+            }
+        )
+    }
 
 
     if (isImportingPlaylist) {
@@ -541,28 +595,6 @@ fun PlaylistSongList(
                                     }
                                 )
 
-                                FastPlayActionsBar(
-                                    modifier = Modifier
-                                        .fillMaxWidth(.5f)
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 70.dp),
-                                    onPlayNowClick = {
-                                        binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlayFromBeginning(
-                                            playlistSongs
-                                                .map{ it.asMediaItem }
-                                        )
-                                    },
-                                    onShufflePlayClick = {
-                                        binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlayFromBeginning(
-                                            playlistSongs
-                                                .shuffled()
-                                                .map{ it.asMediaItem }
-                                        )
-                                    }
-                                )
-
                             } else {
                                 Column(
                                     verticalArrangement = Arrangement.Center,
@@ -587,12 +619,73 @@ fun PlaylistSongList(
                         key = "actions",
                         contentType = 0
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceAround,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .padding(top = 10.dp)
-                                .fillMaxWidth()
+                        HeaderActionsBar(
+                            modifier = Modifier.padding(top = 10.dp),
+                            primary = HeaderAction(
+                                icon = R.drawable.play_now,
+                                label = stringResource(R.string.play_now),
+                                enabled = playlistSongs.isNotEmpty(),
+                                onClick = {
+                                    binder?.stopRadio()
+                                    binder?.hybridPlayer?.forcePlayFromBeginning(
+                                        playlistSongs.map { it.asMediaItem }
+                                    )
+                                }
+                            ),
+                            overflow = listOf(
+                                HeaderAction(
+                                    icon = R.drawable.radio,
+                                    label = stringResource(R.string.radio),
+                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
+                                    onClick = {
+                                        binder?.let { b ->
+                                            val videoId = b.hybridPlayer.currentMediaItem?.mediaId
+                                            if (videoId != null) {
+                                                b.stopRadio()
+                                                b.playRadio(NavigationEndpoint.Endpoint.Watch(videoId = videoId))
+                                            }
+                                        }
+                                    }
+                                ),
+                                HeaderAction(
+                                    icon = R.drawable.enqueue,
+                                    label = context.resources.getString(R.string.info_enqueue_songs),
+                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
+                                    onClick = {
+                                        playlistPage?.songs
+                                            ?.map(Environment.SongItem::asMediaItem)
+                                            ?.let { mediaItems ->
+                                                binder?.hybridPlayer?.enqueue(mediaItems, context)
+                                            }
+                                    }
+                                ),
+                                HeaderAction(
+                                    icon = R.drawable.get_app,
+                                    label = context.resources.getString(R.string.share_with_external_app),
+                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
+                                    onClick = {
+                                        showFastShare = true
+                                        showDirectFastShare = true
+                                    }
+                                ),
+                                HeaderAction(
+                                    icon = R.drawable.export,
+                                    label = stringResource(R.string.export_playlist),
+                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
+                                    onClick = { isExporting = true }
+                                ),
+                                HeaderAction(
+                                    icon = R.drawable.alert_circle,
+                                    label = stringResource(R.string.add_to_blacklist),
+                                    onClick = {
+                                        val onlinePlaylist = playlistPage?.playlist
+                                        if (onlinePlaylist != null)
+                                            insertOrUpdateBlacklist(onlinePlaylist)
+                                        else
+                                            localPlaylist?.let { insertOrUpdateBlacklist(it) }
+                                    }
+                                )
+                            )
                         ) {
 
                             //if (!isLandscape) thumbnailContent()
@@ -608,29 +701,6 @@ fun PlaylistSongList(
                                 )
 
 
-
-                                HeaderIconButton(
-                                    icon = R.drawable.enqueue,
-                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
-                                    color =colorPalette().text,
-                                    onClick = {
-                                        playlistPage?.songs
-                                            ?.map(Environment.SongItem::asMediaItem)
-                                            ?.let { mediaItems ->
-                                                binder?.hybridPlayer?.enqueue(
-                                                    mediaItems,
-                                                    context
-                                                )
-                                            }
-
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.info_enqueue_songs),
-                                            context = context
-                                        )
-                                    }
-                                )
 
                                 HeaderIconButton(
                                     icon = R.drawable.shuffle,
@@ -654,32 +724,6 @@ fun PlaylistSongList(
                                         )
                                     }
                                 )
-
-                                HeaderIconButton(
-                                    icon = R.drawable.radio,
-                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
-                                    color = colorPalette().text,
-                                    onClick = {
-                                        if (binder != null) {
-                                                binder.stopRadio()
-                                                binder.playRadio(
-                                                    NavigationEndpoint.Endpoint.Watch(
-                                                        videoId =
-                                                            binder.hybridPlayer.currentMediaItem?.mediaId
-                                                                ?: return@HeaderIconButton
-                                                    )
-                                                )
-
-                                        }
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.info_start_radio),
-                                            context = context
-                                        )
-                                    }
-                                )
-
 
                                 HeaderIconButton(
                                     icon = R.drawable.add_in_playlist,
@@ -794,22 +838,6 @@ fun PlaylistSongList(
                                     onLongClick = {
                                         SmartMessage(
                                             context.resources.getString(R.string.add_to_favorites),
-                                            context = context
-                                        )
-                                    }
-                                )
-
-                                HeaderIconButton(
-                                    icon = R.drawable.get_app,
-                                    enabled = playlistPage?.songs?.isNotEmpty() == true,
-                                    color = colorPalette().text,
-                                    onClick = {
-                                        showFastShare = true
-                                        showDirectFastShare = true
-                                    },
-                                    onLongClick = {
-                                        SmartMessage(
-                                            context.resources.getString(R.string.share_with_external_app),
                                             context = context
                                         )
                                     }

@@ -47,7 +47,7 @@ docs/themes/
 ### Regole
 
 - `id` deve essere univoco e non può coincidere con un tema built-in
-  (`aura`, `deck`, `zen`, `noir`, `prism`, `groove`).
+  (`aura`, `deck`, `zen`, `noir`, `prism`, `groove`, `studio`).
 - `settings` è una **delta**: contiene solo i campi diversi dai default di
   `AppearanceSettings`. I campi mancanti usano i default dell'app.
 - `version` segue il formato semver (`1.0.0`).
@@ -57,6 +57,8 @@ docs/themes/
   impostazioni di un tema già installato.
 - Se un tema viene rimosso dal catalogo, al successivo sync completo l'app
   elimina le copie non installate e conserva quelle installate come temi locali.
+- Quando cambi le impostazioni di un tema pubblicato, incrementa `version`: le
+  copie installate si aggiornano al successivo sync solo se cambia la versione.
 
 ## Validare e rigenerare il catalogo
 
