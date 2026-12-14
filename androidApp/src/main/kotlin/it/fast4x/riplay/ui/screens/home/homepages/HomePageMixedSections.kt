@@ -90,8 +90,11 @@ import it.fast4x.riplay.utils.asMediaItem
 import it.fast4x.riplay.utils.asSong
 import it.fast4x.riplay.utils.asVideoMediaItem
 import it.fast4x.riplay.utils.colorPalette
-import it.fast4x.riplay.utils.forcePlay
+import it.fast4x.riplay.utils.navigateOnline
+import it.fast4x.riplay.utils.playOnline
 import it.fast4x.riplay.utils.insertOrUpdateBlacklist
+import it.fast4x.riplay.utils.isBlacklisted
+import it.fast4x.riplay.enums.BlacklistType
 import it.fast4x.riplay.utils.typography
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -154,18 +157,18 @@ fun HomePageMixedSections(
         value = withContext(Dispatchers.Default) {
             relatedInit?.copy(
                 songs = relatedInit.songs?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 artists = relatedInit.artists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 playlists = relatedInit.playlists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                 },
                 albums = relatedInit.albums?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 }
             )
@@ -223,7 +226,7 @@ fun HomePageMixedSections(
                 icon2 = R.drawable.play_now,
                 onClick2 = {
                     binder?.stopRadio()
-                    trending?.let { binder?.hybridPlayer?.forcePlay(it.asMediaItem) }
+                    trending?.let { playOnline(binder, it.asMediaItem) }
                     binder?.hybridPlayer?.addMediaItems(relatedInit?.songs?.map { it.asMediaItem }
                         ?: emptyList())
                 }
@@ -284,11 +287,6 @@ fun HomePageMixedSections(
                                                     menuState.hide()
                                                 },
                                                 mediaItem = song.asMediaItem,
-                                                onRemoveFromQuickPicks = {
-                                                    coroutineScope.launch {
-                                                        Database.clearEventsFor(song.id)
-                                                    }
-                                                },
                                                 onInfo = {
                                                     navController.navigate("${NavRoutes.videoOrSongInfo.name}/${song.id}")
                                                 },
@@ -310,7 +308,7 @@ fun HomePageMixedSections(
                                             song.asVideoMediaItem
 
                                         binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlay(mediaItem)
+                                        playOnline(binder, mediaItem)
                                         binder?.setupRadio(
                                             NavigationEndpoint.Endpoint.Watch(videoId = mediaItem.mediaId)
                                         )
@@ -375,7 +373,7 @@ fun HomePageMixedSections(
                                             song.asVideoMediaItem
 
                                         binder?.stopRadio()
-                                        binder?.hybridPlayer?.forcePlay(mediaItem)
+                                        playOnline(binder, mediaItem)
                                         binder?.setupRadio(
                                             NavigationEndpoint.Endpoint.Watch(videoId = mediaItem.mediaId)
                                         )
@@ -607,7 +605,7 @@ fun MoodAndGenresPart(
         value = withContext(Dispatchers.Default) {
             discoverPageInit?.copy(
                 newReleaseAlbums = discoverPageInit.newReleaseAlbums.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
             )
@@ -616,7 +614,7 @@ fun MoodAndGenresPart(
 
     val localMonthlyPlaylists by remember(localMonthlyPlaylists) { mutableStateOf(
         localMonthlyPlaylists.filter { item ->
-                blacklisted.value?.map { it.path }?.contains(item.playlist.id.toString()) == false
+                !blacklisted.value.isBlacklisted(BlacklistType.Playlist, item.playlist.id.toString())
             }
         )
     }
@@ -629,22 +627,22 @@ fun MoodAndGenresPart(
         value = withContext(Dispatchers.Default) {
             chartsPageInit?.copy(
                 playlists = chartsPageInit.playlists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                 },
                 songs = chartsPageInit.songs?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 artists = chartsPageInit.artists?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 videos = chartsPageInit.videos?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 },
                 trending = chartsPageInit.trending?.filter { item ->
-                    blacklisted.value?.map { it.path }?.contains(item.key) == false
+                    !blacklisted.value.isBlacklisted(item)
                         && !zoundHubAiHidden(item.zoundHubArtistNames())
                 }
             )
@@ -878,7 +876,7 @@ fun MoodAndGenresPart(
                                             .clickable(onClick = {
                                                 val mediaItem = song.asMediaItem
                                                 binder?.stopRadio()
-                                                binder?.hybridPlayer?.forcePlay(mediaItem)
+                                                playOnline(binder, mediaItem)
                                                 binder?.hybridPlayer?.addMediaItems(songs.map { it.asMediaItem })
                                             })
                                             .width(itemWidth),
@@ -998,7 +996,7 @@ fun ForYouPart(
 
                 LazyRow(contentPadding = endPaddingValues) {
                     items(sectionItemsAiFiltered.filter { item ->
-                        blacklisted.value?.map { bl -> bl.path }?.contains(item?.key) == false
+                        !blacklisted.value.isBlacklisted(item)
                     }) { item ->
                         when (item) {
                             is Environment.SongItem -> {
@@ -1010,7 +1008,7 @@ fun ForYouPart(
                                     //disableScrollingText = disableScrollingText,
                                     //isNowPlaying = false,
                                     modifier = Modifier.clickable(onClick = {
-                                        binder?.hybridPlayer?.forcePlay(item.asMediaItem)
+                                        playOnline(binder, item.asMediaItem)
                                     })
                                 )
                             }
@@ -1024,7 +1022,7 @@ fun ForYouPart(
                                     thumbnailSizeDp = albumThumbnailSizeDp,
                                     disableScrollingText = disableScrollingText,
                                     modifier = Modifier.clickable(onClick = {
-                                        navController.navigate("${NavRoutes.album.name}/${item.key}")
+                                        navigateOnline(navController, "${NavRoutes.album.name}/${item.key}")
                                     })
 
                                 )
@@ -1038,7 +1036,7 @@ fun ForYouPart(
                                     thumbnailSizeDp = artistThumbnailSizeDp,
                                     disableScrollingText = disableScrollingText,
                                     modifier = Modifier.clickable(onClick = {
-                                        navController.navigate("${NavRoutes.artist.name}/${item.key}")
+                                        navigateOnline(navController, "${NavRoutes.artist.name}/${item.key}")
                                     })
                                 )
                             }
@@ -1052,7 +1050,7 @@ fun ForYouPart(
                                     thumbnailSizeDp = playlistThumbnailSizeDp,
                                     disableScrollingText = disableScrollingText,
                                     modifier = Modifier.clickable(onClick = {
-                                        navController.navigate("${NavRoutes.playlist.name}/${item.key}")
+                                        navigateOnline(navController, "${NavRoutes.playlist.name}/${item.key}")
                                     })
                                 )
                             }
@@ -1067,9 +1065,9 @@ fun ForYouPart(
                                     modifier = Modifier.clickable(onClick = {
                                         binder?.stopRadio()
 //                                                if (isVideoEnabled())
-//                                                    binder?.player?.playOnline(item.asMediaItem)
+//                                                    binder?.player?.playOnline(binder, item.asMediaItem)
 //                                                else
-                                        binder?.hybridPlayer?.forcePlay(item.asMediaItem)
+                                        playOnline(binder, item.asMediaItem)
                                     })
                                 )
                             }

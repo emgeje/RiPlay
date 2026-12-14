@@ -149,6 +149,237 @@ fun AccountsSettings(
 
 
 
+        /****** YOUTUBE LOGIN ******/
+
+        val isYouTubeLoginEnabled = appSettings.enableYtLogin
+        val isSyncEnabled = appSettings.enableYtSync
+        val playlistCreationMode = appSettings.playlistCreationMode
+        var loginYouTube by remember { mutableStateOf(false) }
+        val cookie = appSettings.ytCookie
+        val accountName = appSettings.ytAccountName
+        val accountEmail = appSettings.ytAccountEmail
+
+        val accountChannelHandle = appSettings.ytAccountChannelHandle
+        val accountThumbnail = appSettings.ytAccountThumbnail
+
+        val jsonCachedAccounts = appSettings.ytCachedAccounts
+        var cachedAccounts = try {
+            Json.decodeFromString<List<CachedAccountProfile>>(jsonCachedAccounts)
+        } catch (e: Exception) {
+            Timber.e(e, "Errore nel parsing della cache account")
+            emptyList()
+        }
+
+        if (search.matchesAny(R.string.title_youtube_music, R.string.enable_youtube_music_login, R.string.disconnect, R.string.connect, R.string.login_connect_or_disconnect_your_account, R.string.login_switch_account, R.string.login_info_you_can_switch_to_another_account_without_completely_disconnecting, R.string.account_info, R.string.login_info_you_can_quickly_check_which_account_you_are_connected_to, R.string.sync_data_with_ytm_account, R.string.sync_data_playlists_albums_artists_history_like_etc, R.string.yt_sync_queue_title, R.string.yt_sync_now, R.string.yt_sync_clear_queue, R.string.playlist_creation_behavior_title, R.string.playlist_creation_behavior_text)) {
+            SettingsGroupSpacer()
+            SettingsEntryGroupText(title = stringResource(R.string.title_youtube_music))
+
+            SettingsCardContainer {
+                SwitchSettingEntry(
+                    title = stringResource(R.string.enable_youtube_music_login),
+                    text = "",
+                    isChecked = isYouTubeLoginEnabled,
+                    onCheckedChange = {
+                        coroutineScope.launch {
+                            val new = appSettingsManager.activeSettings.value.copy(enableYtLogin = it)
+                            appSettingsManager.updateSettings(new)
+                            // Usiamo solo se quando l'utente disattiva vogliamo rimuovere i dati di login
+        //                    if (!it) {
+        //                        appSettingsManager.updateSettings(
+        //                            new.copy(
+        //                                ytAccountName = "",
+        //                                ytAccountChannelHandle = "",
+        //                                ytAccountThumbnail = ""
+        //                            )
+        //                        )
+        //                    }
+                        }
+
+                    }, icon = R.drawable.switch_user,
+                )
+
+                AnimatedVisibility(visible = isYouTubeLoginEnabled) {
+                    Column {
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.SpaceBetween
+
+                            ){
+
+                                if (isYtLoggedIn() && accountThumbnail != "")
+                                    AsyncImage(
+                                        model = accountThumbnail,
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .height(45.dp)
+                                            .clip(thumbnailShape())
+                                    )
+
+                                Column {
+                                    ButtonBarSettingEntry(
+                                        isEnabled = true,
+                                        title = if (isYtLoggedIn()) stringResource(R.string.disconnect) else stringResource(
+                                            R.string.connect
+                                        ),
+                                        text = stringResource(R.string.login_connect_or_disconnect_your_account),
+                                        icon = R.drawable.internet,
+                                        iconColor = colorPalette().text,
+                                        onClick = {
+                                            if (isYtLoggedIn()) {
+                                                coroutineScope.launch {
+                                                    val new = appSettingsManager.activeSettings.value.copy(
+                                                        ytCookie = "",
+                                                        ytAccountName = "",
+                                                        ytAccountChannelHandle = "",
+                                                        ytAccountEmail = "",
+                                                        ytAccountThumbnail = "",
+                                                        ytCachedAccounts = ""
+                                                    )
+                                                    appSettingsManager.updateSettings(new)
+                                                }
+
+                                                coroutineScope.launch {
+                                                    // Eliminiamo i non riproducibili contrassegnati quando l'utente era autenticato
+                                                    Database.unplayableTracksDao().revokeForLoginState(true)
+                                                }
+
+                                                cachedAccounts = emptyList()
+                                                loginYouTube = false
+                                                val cookieManager = CookieManager.getInstance()
+                                                cookieManager.removeAllCookies(null)
+                                                cookieManager.flush()
+                                                WebStorage.getInstance().deleteAllData()
+                                            } else {
+                                                coroutineScope.launch {
+                                                    // Eliminiamo i non riproducibili contrassegnati quando l'utente NON era autenticato
+                                                    Database.unplayableTracksDao().revokeForLoginState(false)
+                                                }
+                                                loginYouTube = true
+                                            }
+                                        }
+                                    )
+
+                                    if (isYtLoggedIn()) {
+
+                                        if (cachedAccounts.isNotEmpty())
+                                            ButtonBarSettingEntry(
+                                                isEnabled = true,
+                                                title = stringResource(R.string.login_switch_account),
+                                                text = stringResource(R.string.login_info_you_can_switch_to_another_account_without_completely_disconnecting),
+                                                icon = R.drawable.switch_user,
+                                                iconColor = colorPalette().text,
+                                                onClick = {
+                                                    loginYouTube = true
+                                                }
+                                            )
+
+                                        ButtonBarSettingEntry(
+                                            isEnabled = true,
+                                            title = stringResource(R.string.account_info),
+                                            text = stringResource(R.string.login_info_you_can_quickly_check_which_account_you_are_connected_to),
+                                            icon = R.drawable.person,
+                                            iconColor = colorPalette().text,
+                                            onClick = {
+                                                if (accountThumbnail == "" || accountName == "" || accountEmail == "")
+                                                    GlobalScope.launch {
+                                                        Environment.accountInfo().onSuccess {
+                                                            val new = appSettingsManager.activeSettings.value.copy(
+                                                                ytAccountName = it?.name.orEmpty(),
+                                                                ytAccountEmail = it?.email.orEmpty(),
+                                                                ytAccountChannelHandle =
+                                                                    it?.channelHandle.orEmpty(),
+                                                                ytAccountThumbnail = it?.thumbnailUrl.orEmpty()
+                                                            )
+                                                            appSettingsManager.updateSettings(new)
+                                                        }.onFailure {
+                                                            Timber.e("Error YoutubeLogin: $it.stackTraceToString()")
+                                                        }
+                                                    }
+                                                showUserInfoDialog = true
+                                            }
+                                        )
+
+                                        SettingsGroupDivider()
+
+                                        SwitchSettingEntry(
+                                            title = stringResource(R.string.sync_data_with_ytm_account),
+                                            text = stringResource(R.string.sync_data_playlists_albums_artists_history_like_etc),
+                                            isChecked = isSyncEnabled,
+                                            onCheckedChange = {
+                                                coroutineScope.launch {
+                                                    val new = appSettingsManager.activeSettings.value.copy(enableYtSync = it)
+                                                    appSettingsManager.updateSettings(new)
+                                                    if (it) YouTubeSyncQueue.processAsync()
+                                                }
+                                            }, icon = R.drawable.sync,
+                                        )
+
+                                        AnimatedVisibility(visible = isSyncEnabled) {
+                                            Column {
+                                                EnumValueSelectorSettingsEntry(
+                                                    title = stringResource(R.string.playlist_creation_behavior_title),
+                                                    text = stringResource(R.string.playlist_creation_behavior_text),
+                                                    selectedValue = playlistCreationMode,
+                                                    onValueSelected = {
+                                                        coroutineScope.launch {
+                                                            val new = appSettingsManager.activeSettings.value
+                                                                .copy(playlistCreationMode = it)
+                                                            appSettingsManager.updateSettings(new)
+                                                        }
+                                                    },
+                                                    valueText = { stringResource(it.titleRes) },
+                                                    icon = R.drawable.playlist,
+                                                )
+
+                                                YouTubeSyncQueueSettings()
+                                            }
+                                        }
+                                    }
+
+
+                                    CustomModalBottomSheet(
+                                        showSheet = loginYouTube,
+                                        onDismissRequest = {
+                                            loginYouTube = false
+                                        },
+                                        containerColor = colorPalette().background0,
+                                        contentColor = colorPalette().background0,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        dragHandle = {
+                                            Surface(
+                                                modifier = Modifier.padding(vertical = 0.dp),
+                                                color = colorPalette().background0,
+                                                shape = thumbnailShape()
+                                            ) {}
+                                        },
+                                        shape = thumbnailRoundness.shape()
+                                    ) {
+                                        AccountLogin(onLogin = { loginYouTube = false })
+                                    }
+
+                                }
+
+                            }
+
+
+                    }
+                }
+            }
+        }
+
+        if (showUserInfoDialog) {
+            AccountInfoDialog(
+                accountName = accountName,
+                accountEmail = accountEmail,
+                accountChannelHandle = accountChannelHandle,
+                onDismiss = { showUserInfoDialog = false }
+            )
+        }
+
+    /****** YOUTUBE LOGIN ******/
+
         /****** WEBDAV ******/
         var webDavSync by remember { mutableStateOf(false) }
         var showWebDavAccount by remember { mutableStateOf(false) }
@@ -198,23 +429,25 @@ fun AccountsSettings(
             }
         }
 
-        when (val state = webdavUiState) {
-            is WebDavBrowserState.Idle -> {
-                Timber.d("AccountsSettings WebDAV: Idle")
-            }
-            is WebDavBrowserState.Loading -> {
-                Timber.d("AccountsSettings WebDAV: Loading...")
-                Loader()
-            }
+        if (searchWebdavVisible) {
+            when (val state = webdavUiState) {
+                is WebDavBrowserState.Idle -> {
+                    Timber.d("AccountsSettings WebDAV: Idle")
+                }
+                is WebDavBrowserState.Loading -> {
+                    Timber.d("AccountsSettings WebDAV: Loading...")
+                    Loader()
+                }
 
-            is WebDavBrowserState.Success -> {
-                Timber.d("AccountsSettings WebDAV: Success folders = ${state.folders.size} songs count = ${state.songs.size} songs urls = ${state.songs.map { it.id }}")
-                SmartMessage("WebDAV Success: songs = ${state.songs.size}", context = context)
-            }
+                is WebDavBrowserState.Success -> {
+                    Timber.d("AccountsSettings WebDAV: Success folders = ${state.folders.size} songs count = ${state.songs.size} songs urls = ${state.songs.map { it.id }}")
+                    SmartMessage(context.resources.getString(R.string.webdav_success_message, state.songs.size), context = context)
+                }
 
-            is WebDavBrowserState.Error -> {
-                Timber.e("AccountsSettings WebDAV: Error message = ${state.message}")
-                SmartMessage("WebDAV Error: ${state.message}", context = context)
+                is WebDavBrowserState.Error -> {
+                    Timber.e("AccountsSettings WebDAV: Error message = ${state.message}")
+                    SmartMessage(context.resources.getString(R.string.webdav_error_message, state.message), context = context)
+                }
             }
         }
 
@@ -350,221 +583,6 @@ fun AccountsSettings(
 
         /****** WEBDAV ******/
 
-        /****** YOUTUBE LOGIN ******/
-
-        val isYouTubeLoginEnabled = appSettings.enableYtLogin
-        val isSyncEnabled = appSettings.enableYtSync
-        var loginYouTube by remember { mutableStateOf(false) }
-        val cookie = appSettings.ytCookie
-        val accountName = appSettings.ytAccountName
-        val accountEmail = appSettings.ytAccountEmail
-
-        val accountChannelHandle = appSettings.ytAccountChannelHandle
-        val accountThumbnail = appSettings.ytAccountThumbnail
-
-        val jsonCachedAccounts = appSettings.ytCachedAccounts
-        var cachedAccounts = try {
-            Json.decodeFromString<List<CachedAccountProfile>>(jsonCachedAccounts)
-        } catch (e: Exception) {
-            Timber.e(e, "Errore nel parsing della cache account")
-            emptyList()
-        }
-
-        if (search.matchesAny(R.string.title_youtube_music, R.string.enable_youtube_music_login, R.string.disconnect, R.string.connect, R.string.login_connect_or_disconnect_your_account, R.string.login_switch_account, R.string.login_info_you_can_switch_to_another_account_without_completely_disconnecting, R.string.account_info, R.string.login_info_you_can_quickly_check_which_account_you_are_connected_to, R.string.sync_data_with_ytm_account, R.string.sync_data_playlists_albums_artists_history_like_etc, R.string.yt_sync_queue_title, R.string.yt_sync_now, R.string.yt_sync_clear_queue)) {
-            SettingsGroupSpacer()
-            SettingsEntryGroupText(title = stringResource(R.string.title_youtube_music))
-
-            SettingsCardContainer {
-                SwitchSettingEntry(
-                    title = stringResource(R.string.enable_youtube_music_login),
-                    text = "",
-                    isChecked = isYouTubeLoginEnabled,
-                    onCheckedChange = {
-                        coroutineScope.launch {
-                            val new = appSettingsManager.activeSettings.value.copy(enableYtLogin = it)
-                            appSettingsManager.updateSettings(new)
-                            // Usiamo solo se quando l'utente disattiva vogliamo rimuovere i dati di login
-        //                    if (!it) {
-        //                        appSettingsManager.updateSettings(
-        //                            new.copy(
-        //                                ytAccountName = "",
-        //                                ytAccountChannelHandle = "",
-        //                                ytAccountThumbnail = ""
-        //                            )
-        //                        )
-        //                    }
-                        }
-
-                    }, icon = R.drawable.switch_user,
-                )
-
-                AnimatedVisibility(visible = isYouTubeLoginEnabled) {
-                    Column {
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.SpaceBetween
-
-                            ){
-
-                                if (isYtLoggedIn() && accountThumbnail != "")
-                                    AsyncImage(
-                                        model = accountThumbnail,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .height(45.dp)
-                                            .clip(thumbnailShape())
-                                    )
-
-                                Column {
-                                    ButtonBarSettingEntry(
-                                        isEnabled = true,
-                                        title = if (isYtLoggedIn()) stringResource(R.string.disconnect) else stringResource(
-                                            R.string.connect
-                                        ),
-                                        text = stringResource(R.string.login_connect_or_disconnect_your_account),
-                                        icon = R.drawable.internet,
-                                        iconColor = colorPalette().text,
-                                        onClick = {
-                                            if (isYtLoggedIn()) {
-                                                coroutineScope.launch {
-                                                    val new = appSettingsManager.activeSettings.value.copy(
-                                                        ytCookie = "",
-                                                        ytAccountName = "",
-                                                        ytAccountChannelHandle = "",
-                                                        ytAccountEmail = "",
-                                                        ytAccountThumbnail = "",
-                                                        ytCachedAccounts = ""
-                                                    )
-                                                    appSettingsManager.updateSettings(new)
-                                                }
-
-                                                coroutineScope.launch {
-                                                    // Eliminiamo i non riproducibili contrassegnati quando l'utente era autenticato
-                                                    Database.unplayableTracksDao().revokeForLoginState(true)
-                                                }
-
-                                                cachedAccounts = emptyList()
-                                                loginYouTube = false
-                                                val cookieManager = CookieManager.getInstance()
-                                                cookieManager.removeAllCookies(null)
-                                                cookieManager.flush()
-                                                WebStorage.getInstance().deleteAllData()
-                                            } else {
-                                                coroutineScope.launch {
-                                                    // Eliminiamo i non riproducibili contrassegnati quando l'utente NON era autenticato
-                                                    Database.unplayableTracksDao().revokeForLoginState(false)
-                                                }
-                                                loginYouTube = true
-                                            }
-                                        }
-                                    )
-
-                                    if (isYtLoggedIn()) {
-
-                                        if (cachedAccounts.isNotEmpty())
-                                            ButtonBarSettingEntry(
-                                                isEnabled = true,
-                                                title = stringResource(R.string.login_switch_account),
-                                                text = stringResource(R.string.login_info_you_can_switch_to_another_account_without_completely_disconnecting),
-                                                icon = R.drawable.switch_user,
-                                                iconColor = colorPalette().text,
-                                                onClick = {
-                                                    loginYouTube = true
-                                                }
-                                            )
-
-                                        ButtonBarSettingEntry(
-                                            isEnabled = true,
-                                            title = stringResource(R.string.account_info),
-                                            text = stringResource(R.string.login_info_you_can_quickly_check_which_account_you_are_connected_to),
-                                            icon = R.drawable.person,
-                                            iconColor = colorPalette().text,
-                                            onClick = {
-                                                if (accountThumbnail == "" || accountName == "" || accountEmail == "")
-                                                    GlobalScope.launch {
-                                                        Environment.accountInfo().onSuccess {
-                                                            val new = appSettingsManager.activeSettings.value.copy(
-                                                                ytAccountName = it?.name.orEmpty(),
-                                                                ytAccountEmail = it?.email.orEmpty(),
-                                                                ytAccountChannelHandle =
-                                                                    it?.channelHandle.orEmpty(),
-                                                                ytAccountThumbnail = it?.thumbnailUrl.orEmpty()
-                                                            )
-                                                            appSettingsManager.updateSettings(new)
-                                                        }.onFailure {
-                                                            Timber.e("Error YoutubeLogin: $it.stackTraceToString()")
-                                                        }
-                                                    }
-                                                showUserInfoDialog = true
-                                            }
-                                        )
-
-                                        SwitchSettingEntry(
-                                            title = stringResource(R.string.sync_data_with_ytm_account),
-                                            text = stringResource(R.string.sync_data_playlists_albums_artists_history_like_etc),
-                                            isChecked = isSyncEnabled,
-                                            onCheckedChange = {
-                                                coroutineScope.launch {
-                                                    val new = appSettingsManager.activeSettings.value.copy(enableYtSync = it)
-                                                    appSettingsManager.updateSettings(new)
-                                                    if (it) YouTubeSyncQueue.processAsync()
-                                                }
-                                            }, icon = R.drawable.sync,
-                                        )
-
-                                        AnimatedVisibility(visible = isSyncEnabled) {
-                                            Column {
-                                                YouTubeSyncQueueSettings()
-                                            }
-                                        }
-                                    }
-
-
-                                    CustomModalBottomSheet(
-                                        showSheet = loginYouTube,
-                                        onDismissRequest = {
-                                            loginYouTube = false
-                                        },
-                                        containerColor = colorPalette().background0,
-                                        contentColor = colorPalette().background0,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        dragHandle = {
-                                            Surface(
-                                                modifier = Modifier.padding(vertical = 0.dp),
-                                                color = colorPalette().background0,
-                                                shape = thumbnailShape()
-                                            ) {}
-                                        },
-                                        shape = thumbnailRoundness.shape()
-                                    ) {
-                                        AccountLogin(onLogin = { loginYouTube = false })
-                                    }
-
-                                }
-
-                            }
-
-
-                    }
-                }
-            }
-        }
-
-        if (showUserInfoDialog) {
-            AccountInfoDialog(
-                accountName = accountName,
-                accountEmail = accountEmail,
-                accountChannelHandle = accountChannelHandle,
-                onDismiss = { showUserInfoDialog = false }
-            )
-        }
-
-    /****** YOUTUBE LOGIN ******/
-
-
-
         /****** LASTFM ******/
         val isEnabledLastfm = appSettings.isEnabledLastFM
         val lastFmSessionToken = appSettings.lastFMSessionToken
@@ -638,6 +656,8 @@ fun AccountsSettings(
                                 }
                             )
                         }
+
+                        SettingsGroupDivider()
 
                         EnumValueSelectorSettingsEntry(
                             title = stringResource(R.string.lastfm_scrobble_type),
@@ -721,6 +741,8 @@ fun AccountsSettings(
                         }
 
                         // Server ListenBrainz: vuoto = server ufficiale, altrimenti istanza self-hosted
+                        SettingsGroupDivider()
+
                         TextDialogSettingEntry(
                             title = stringResource(R.string.listenbrainz_server_url),
                             text = listenBrainzServerUrl.ifEmpty { stringResource(R.string.listenbrainz_server_url_official) },
@@ -761,6 +783,8 @@ fun AccountsSettings(
                                 }
                             )
                         }
+
+                        SettingsGroupDivider()
 
                         EnumValueSelectorSettingsEntry(
                             title = stringResource(R.string.listenbrainz_scrobble_type),

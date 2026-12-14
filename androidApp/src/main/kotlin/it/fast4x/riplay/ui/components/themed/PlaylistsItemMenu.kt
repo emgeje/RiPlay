@@ -80,6 +80,7 @@ fun PlaylistsItemMenu(
     onAddToPreferitesYoutube: (() -> Unit)? = null,
     showOnSyncronize: Boolean = false,
     showUnlink: Boolean = false,
+    showRelink: Boolean = false,
     onSyncronize: (() -> Unit)? = null,
     onRenumberPositions: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
@@ -89,12 +90,20 @@ fun PlaylistsItemMenu(
     onExport: (() -> Unit)? = null,
     onImport: (() -> Unit)? = null,
     onImportFavorites: (() -> Unit)? = null,
+    onToggleHiddenSongs: (() -> Unit)? = null,
+    hiddenSongsVisible: Boolean = false,
     onEditThumbnail: (() -> Unit)? = null,
     onResetThumbnail: (() -> Unit)? = null,
     onGoToPlaylist: ((Long) -> Unit)? = null,
     onUnlink: (() -> Unit)? = null,
+    onRelink: (() -> Unit)? = null,
     onBlacklist: (() -> Unit)? = null,
     disableScrollingText: Boolean,
+    onPin: (() -> Unit)? = null,
+    onLockReorder: (() -> Unit)? = null,
+    onUpdate: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null,
 ) {
     var isViewingPlaylists by remember {
         mutableStateOf(false)
@@ -122,9 +131,16 @@ fun PlaylistsItemMenu(
             onAddToPreferitesYoutube = onAddToPreferitesYoutube,
             showOnSyncronize = showOnSyncronize,
             showLinkUnlink = showUnlink,
+            showRelink = showRelink,
             onSyncronize = onSyncronize,
             onUnlink = onUnlink,
+            onRelink = onRelink,
             onBlacklist = onBlacklist,
+            onPin = onPin,
+            onLockReorder = onLockReorder,
+            onUpdate = onUpdate,
+            onShare = onShare,
+            onLocate = onLocate,
             onRenumberPositions = onRenumberPositions,
             onDelete = onDelete,
             onRename = onRename,
@@ -133,6 +149,8 @@ fun PlaylistsItemMenu(
             onExport = onExport,
             onImport = onImport,
             onImportFavorites = onImportFavorites,
+            onToggleHiddenSongs = onToggleHiddenSongs,
+            hiddenSongsVisible = hiddenSongsVisible,
             onEditThumbnail = onEditThumbnail,
             onResetThumbnail = onResetThumbnail,
             onGoToPlaylist = onGoToPlaylist,
@@ -177,29 +195,13 @@ fun PlaylistsItemMenu(
                 }
 
                 if (isCreatingNewPlaylist && onAddToPlaylist != null) {
-                    InputTextDialog(
+                    NewPlaylistDialog(
                         onDismiss = { isCreatingNewPlaylist = false },
-                        title = stringResource(R.string.enter_the_playlist_name),
-                        value = "",
-                        placeholder = stringResource(R.string.enter_the_playlist_name),
-                        setValue = { text ->
+                        onCreate = { playlist ->
                             onDismiss()
-                            Database.asyncTransaction {
-                                val playlistId = insert(Playlist(name = text))
-                                onAddToPlaylist(
-                                    PlaylistPreview(
-                                        Playlist(
-                                            id = playlistId,
-                                            name = text
-                                        ), 0
-                                    )
-                                )
-                            }
-
-
+                            onAddToPlaylist(PlaylistPreview(playlist, 0))
                         }
                     )
-
                 }
 
                 BackHandler(enabled = isViewingPlaylists) {
@@ -574,6 +576,17 @@ fun PlaylistsItemMenu(
                         )
                     }
 
+                    if (showRelink) onRelink?.let { onRelinkClick ->
+                        MenuEntry(
+                            icon = R.drawable.cloud,
+                            text = stringResource(R.string.relink_to_yt),
+                            onClick = {
+                                onDismiss()
+                                onRelinkClick()
+                            }
+                        )
+                    }
+
                     onImportOnlinePlaylist?.let { onImportOnlinePlaylist ->
                         MenuEntry(
                             icon = R.drawable.add_in_playlist,
@@ -702,6 +715,20 @@ fun PlaylistsItemMenu(
                         )
                     }
 
+                    onToggleHiddenSongs?.let { onToggleHiddenSongs ->
+                        MenuEntry(
+                            icon = if (hiddenSongsVisible) R.drawable.eye else R.drawable.eye_off,
+                            text = stringResource(
+                                if (hiddenSongsVisible) R.string.hide_hidden_songs
+                                else R.string.show_hidden_songs
+                            ),
+                            onClick = {
+                                onDismiss()
+                                onToggleHiddenSongs()
+                            }
+                        )
+                    }
+
                     onEditThumbnail?.let {
                         MenuEntry(
                             icon = R.drawable.image,
@@ -720,6 +747,61 @@ fun PlaylistsItemMenu(
                             onClick = {
                                 onDismiss()
                                 onResetThumbnail()
+                            }
+                        )
+                    }
+
+                    onPin?.let { onPin ->
+                        MenuEntry(
+                            icon = R.drawable.pin,
+                            text = stringResource(R.string.pin_unpin_playlist),
+                            onClick = {
+                                onDismiss()
+                                onPin()
+                            }
+                        )
+                    }
+
+                    onLockReorder?.let { onLockReorder ->
+                        MenuEntry(
+                            icon = R.drawable.locked,
+                            text = stringResource(R.string.lock_unlock_reorder_songs),
+                            onClick = {
+                                onDismiss()
+                                onLockReorder()
+                            }
+                        )
+                    }
+
+                    onUpdate?.let { onUpdate ->
+                        MenuEntry(
+                            icon = R.drawable.update,
+                            text = stringResource(R.string.update_playlist),
+                            onClick = {
+                                onDismiss()
+                                onUpdate()
+                            }
+                        )
+                    }
+
+                    onShare?.let { onShare ->
+                        MenuEntry(
+                            icon = R.drawable.share_social,
+                            text = stringResource(R.string.share_with_external_app),
+                            onClick = {
+                                onDismiss()
+                                onShare()
+                            }
+                        )
+                    }
+
+                    onLocate?.let { onLocate ->
+                        MenuEntry(
+                            icon = R.drawable.locate,
+                            text = stringResource(R.string.locate_song),
+                            onClick = {
+                                onDismiss()
+                                onLocate()
                             }
                         )
                     }

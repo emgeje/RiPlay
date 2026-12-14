@@ -1,7 +1,8 @@
-﻿package it.fast4x.riplay.ui.components.themed
+package it.fast4x.riplay.ui.components.themed
 
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,7 +42,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import it.fast4x.riplay.utils.appContext
 import it.fast4x.riplay.utils.colorPalette
-import it.fast4x.riplay.ui.components.tab.toolbar.Button
 import it.fast4x.riplay.ui.components.tab.toolbar.Descriptive
 import it.fast4x.riplay.ui.components.tab.toolbar.Menu
 import it.fast4x.riplay.ui.components.tab.toolbar.MenuIcon
@@ -96,7 +96,7 @@ class PlaylistsMenu private constructor(
             runBlocking( Dispatchers.IO ) {
                 try {
                     mediaItems( preview ).forEachIndexed { index, mediaItem ->
-                        Database.insert(mediaItem)
+                        Database.insertMediaItem(mediaItem)
                         insert(
                             SongPlaylistMap(
                                 songId = mediaItem.mediaId,
@@ -177,7 +177,7 @@ class PlaylistsMenu private constructor(
                     !it.playlist.name.startsWith(MONTHLY_PREFIX, 0, true)
         }
 
-        val newPlaylistButton = object : IDialog, Button {
+        val newPlaylistButton = object : IDialog {
 
             override val dialogTitle: String
                 @Composable
@@ -186,26 +186,20 @@ class PlaylistsMenu private constructor(
             // TODO: Add a random name generator
             override var value: String = ""
 
-            override fun onSet( newValue: String ) {
-                Database.asyncTransaction {
-                    val playlistId = insert(Playlist(name = newValue) )
-                    onAdd(
-                        PlaylistPreview(
-                            Playlist(playlistId, newValue),
-                            0
-                        )
-                    )
-                }
-                onDismiss()
-                globalSheetState.hide()
-            }
+            // La creazione è centralizzata in NewPlaylistDialog: con la
+            // sincronizzazione attiva permette di scegliere una playlist
+            // locale (non sincronizzata) oppure sincronizzata.
+            override fun onSet(newValue: String) = Unit
 
             @Composable
-            override fun ToolBarButton() {
-                SecondaryTextButton(
-                    text = stringResource( R.string.new_playlist ),
-                    onClick = ::onShortClick,
-                    alternative = true
+            override fun Render() {
+                if (!isActive) return
+                NewPlaylistDialog(
+                    onDismiss = ::onDismiss,
+                    onCreate = { playlist ->
+                        onAdd(PlaylistPreview(playlist, 0))
+                        globalSheetState.hide()
+                    }
                 )
             }
         }
@@ -228,7 +222,11 @@ class PlaylistsMenu private constructor(
                         .size(20.dp)
                 )
 
-                newPlaylistButton.ToolBarButton()
+                SecondaryTextButton(
+                    text = stringResource( R.string.new_playlist ),
+                    onClick = newPlaylistButton::onShortClick,
+                    alternative = true
+                )
             }
             if (pinnedPlaylists.isNotEmpty()) {
                 BasicText(

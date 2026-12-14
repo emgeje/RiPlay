@@ -81,7 +81,10 @@ fun AlbumsItemGridMenu(
     onGoToPlaylist: ((Long) -> Unit)? = null,
     onAddToFavourites: (() -> Unit)? = null,
     disableScrollingText: Boolean,
-    onBlacklist: (() -> Unit)? = null
+    onBlacklist: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    onRadio: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null
 ) {
     val appSettingsManager = LocalAppSettingsManager.current
     val appSettings = appSettingsManager.activeSettings.collectAsStateWithLifecycle().value
@@ -135,24 +138,11 @@ fun AlbumsItemGridMenu(
                 }
 
                 if (isCreatingNewPlaylist && onAddToPlaylist != null) {
-                    InputTextDialog(
+                    NewPlaylistDialog(
                         onDismiss = { isCreatingNewPlaylist = false },
-                        title = stringResource(R.string.enter_the_playlist_name),
-                        value = "",
-                        placeholder = stringResource(R.string.enter_the_playlist_name),
-                        setValue = { text ->
+                        onCreate = { playlist ->
                             onDismiss()
-                            Database.asyncTransaction {
-                                val playlistId = insert(Playlist(name = text))
-                                onAddToPlaylist(
-                                    PlaylistPreview(
-                                        Playlist(
-                                            id = playlistId,
-                                            name = text
-                                        ), 0
-                                    )
-                                )
-                            }
+                            onAddToPlaylist(PlaylistPreview(playlist, 0))
                         }
                     )
 
@@ -487,6 +477,45 @@ fun AlbumsItemGridMenu(
                             onClick = {
                                 onDismiss()
                                 onBlacklist()
+                            }
+                        )
+                    }
+
+                    onExport?.let {
+                        GridMenuItem(
+                            icon = R.drawable.export,
+                            title = R.string.export_playlist,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onExport()
+                            }
+                        )
+                    }
+
+                    onRadio?.let {
+                        GridMenuItem(
+                            icon = R.drawable.radio,
+                            title = R.string.radio,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onRadio()
+                            }
+                        )
+                    }
+
+                    onLocate?.let {
+                        GridMenuItem(
+                            icon = R.drawable.locate,
+                            title = R.string.locate_song,
+                            colorIcon = color,
+                            colorText = color,
+                            onClick = {
+                                onDismiss()
+                                onLocate()
                             }
                         )
                     }

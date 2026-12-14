@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import it.fast4x.riplay.enums.OnDeviceSongSortBy
 import it.fast4x.riplay.enums.SortOrder
 import it.fast4x.riplay.utils.OnDeviceBlacklist
+import it.fast4x.riplay.utils.OnDeviceOrganize
 import it.fast4x.riplay.utils.isAtLeastAndroid10
 import it.fast4x.riplay.utils.isAtLeastAndroid11
 import kotlinx.coroutines.Dispatchers
@@ -206,9 +207,14 @@ class OnDeviceViewModel(application: Application) : AndroidViewModel(application
                 else
                     cursor.getString(relativePathIdx)?.substringBeforeLast("/") ?: ""
 
+                // Id del brano nel DB (es. "LOCAL_123"): necessario per applicare
+                // anche le blacklist per singolo brano oltre a quelle per cartella.
+                val songId = "$LOCAL_KEY_PREFIX$id"
+
                 val exclude = blacklist.checkIf(relativePath)
                         || blacklist.checkIf("/$relativePath")
                         || blacklist.checkIf(mediaId ?: "")
+                        || blacklist.checkIf(songId)
                         || relativePath.contains("WhatsApp")
 
                 if (exclude) continue
@@ -221,7 +227,6 @@ class OnDeviceViewModel(application: Application) : AndroidViewModel(application
                 val bitrate      = if (isAtLeastAndroid11) cursor.getInt(bitrateIdx) else 0
                 val fileSize     = cursor.getInt(fileSizeIdx)
                 val dateModified = cursor.getLong(dateModifiedIdx)
-                val songId       = "$LOCAL_KEY_PREFIX$id"
                 val albumUri     = ContentUris.withAppendedId(albumUriBase, albumId)
                 val durationText = duration.milliseconds.toComponents { minutes, seconds, _ ->
                     "$minutes:${seconds.toString().padStart(2, '0')}"
@@ -277,7 +282,30 @@ class OnDeviceViewModel(application: Application) : AndroidViewModel(application
             }
         }
 
-        return audioFiles
+        return filterByConfiguredFolder(audioFiles)
+    }
+
+    /**
+     * Filtra i brani on-device per la cartella configurata in impostazioni
+     * ("On device music folder" -> AppSettings.folderPath), così il campo è di
+     * riferimento per la libreria locale. Se vuoto o "/" NON viene applicato
+     * alcun filtro (comportamento identico a prima, HomeSongs invariato).
+     *
+     * Il campo può essere:
+     *  - "" oppure "/"                 -> nessun filtro
+     *  - "/Music", "/Musik/DickBrave"  -> memoria interna (path relativo al root)
+     *  - "/storage/<vol>/Musik/..."    -> scheda SD / volume secondario
+     *
+     * Il confronto avviene sul path relativo (senza volume) contro `Song.folder`,
+     * che su Android 10+ è `RELATIVE_PATH` (es. "Musik/DickBrave/") e su versioni
+     * precedenti è il path assoluto della directory del file.
+     */
+    private fun filterByConfiguredFolder(songs: List<Song>): List<Song> {
+        val relativeFolder = OnDeviceOrganize.relativeFolderFromConfiguredPath(
+            appSettingsManager.activeSettings.value.folderPath
+        )
+        if (relativeFolder.isEmpty()) return songs
+        return songs.filter { OnDeviceOrganize.matchesRelativeFolder(it.folder, relativeFolder) }
     }
 
     private fun buildSortSQL(): String {

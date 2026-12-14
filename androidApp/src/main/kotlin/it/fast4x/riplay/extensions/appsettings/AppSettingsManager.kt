@@ -2,11 +2,14 @@ package it.fast4x.riplay.extensions.appsettings
 
 import it.fast4x.riplay.data.Database
 import it.fast4x.riplay.extensions.appsettings.models.AppSettings
+import it.fast4x.riplay.plugins.PluginProtocol
 import it.fast4x.riplay.utils.JsonManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import timber.log.Timber
 
 class AppSettingsManager {
@@ -15,6 +18,12 @@ class AppSettingsManager {
 
     private val _activeSettings = MutableStateFlow(AppSettings())
     val activeSettings: StateFlow<AppSettings> = _activeSettings.asStateFlow()
+
+    // Le impostazioni vengono salvate come oggetto completo: due salvataggi
+    // concorrenti (es. picker cartella + altro effetto) potrebbero
+    // sovrascriversi a vicenda perdendo l'ultima modifica. Il Mutex serializza
+    // la lettura-modifica-scrittura.
+    private val updateMutex = Mutex()
 
     @Volatile
     var isInitialized = false
@@ -25,7 +34,14 @@ class AppSettingsManager {
             Timber.d("AppSettingsManager inizializzazione AppSettings dal DB")
             val json = dao.getSettings().first()
             if (json != "{}") {
-                _activeSettings.value = JsonManager.decodeFromString<AppSettings>(json)
+                val loaded = JsonManager.decodeFromString<AppSettings>(json)
+                val migrated = loaded.migratePluginSettings()
+                _activeSettings.value = migrated
+                // Persistiamo la migrazione una sola volta: evita di rifarla a
+                // ogni avvio se l'utente non tocca altre impostazioni.
+                if (migrated != loaded) {
+                    dao.updateSettings(JsonManager.encodeToString(migrated))
+                }
             }
         } catch (e: Exception) {
             Timber.e(e, "AppSettingsManager Errore inizializzazione AppSettings dal DB, uso i default")
@@ -34,6 +50,13 @@ class AppSettingsManager {
             isInitialized = true
         }
     }
+
+    // Da versione con plugin manager: il vecchio flag booleano diventa una voce
+    // in enabledPluginIds. Idempotente, non azzera il campo legacy.
+    private fun AppSettings.migratePluginSettings(): AppSettings =
+        if (musicVaultEnabled && PluginProtocol.MUSIC_VAULT.id !in enabledPluginIds)
+            copy(enabledPluginIds = enabledPluginIds + PluginProtocol.MUSIC_VAULT.id)
+        else this
 
     suspend fun waitForInitialization(): AppSettings {
         // Se l'Application ha già finito, ritorna subito i dati
@@ -47,10 +70,26 @@ class AppSettingsManager {
 
 
     suspend fun updateSettings(newSettings: AppSettings) {
-        val settings = JsonManager.encodeToString(newSettings)
-        Timber.d("AppSettingsManager updateSettings")
-        _activeSettings.value = newSettings // Aggiorna la RAM istantaneamente
-        dao.updateSettings(settings) // Aggiorna il DB
+        updateMutex.withLock {
+            val settings = JsonManager.encodeToString(newSettings)
+            Timber.d("AppSettingsManager updateSettings")
+            _activeSettings.value = newSettings // Aggiorna la RAM istantaneamente
+            dao.updateSettings(settings) // Aggiorna il DB
+        }
+    }
+
+    /**
+     * Aggiorna le impostazioni partendo SEMPRE dal valore più recente: evita
+     * che una copia letta in precedenza sovrascriva modifiche concorrenti
+     * (es. la cartella di auto backup scelta dall'utente).
+     */
+    suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        updateMutex.withLock {
+            val updated = transform(_activeSettings.value)
+            val json = JsonManager.encodeToString(updated)
+            _activeSettings.value = updated
+            dao.updateSettings(json)
+        }
     }
 
 // Da usare in debug per intercettare la provenienza della chiamata

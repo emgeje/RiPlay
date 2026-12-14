@@ -9,12 +9,14 @@ import androidx.compose.ui.graphics.Shape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import it.fast4x.riplay.Dependencies
 import it.fast4x.riplay.LocalAppSettingsManager
-import it.fast4x.riplay.LocalAppearanceSettingsManager
 import it.fast4x.riplay.LocalPlayerServiceBinder
 import it.fast4x.riplay.MainApplication
 import it.fast4x.riplay.cast.ritune.models.RiTuneDevice
 import it.fast4x.riplay.cast.upnp.models.UpnpDevice
 import it.fast4x.riplay.ui.styling.LocalAppearance
+import it.fast4x.riplay.ui.styling.dialogShape
+import it.fast4x.riplay.ui.styling.sheetShape
+import it.fast4x.riplay.ui.styling.surfaceShape
 
 @Composable
 fun getAppSettingsForComposable() = LocalAppSettingsManager.current.activeSettings.collectAsStateWithLifecycle().value
@@ -42,11 +44,20 @@ fun globalContext(): Context = Dependencies.application
 fun getlastFmSessionKey() = getAppSettings().lastFMSessionToken
 
 @Composable
-fun getRoundnessShape(): Shape {
-    val appearanceSettingsManager = LocalAppearanceSettingsManager.current
-    val appearanceSettings = appearanceSettingsManager.activeSettings.collectAsStateWithLifecycle().value
-    return appearanceSettings.thumbnailRoundness.shape()
-}
+@ReadOnlyComposable
+fun getRoundnessShape(): Shape = LocalAppearance.current.thumbnailShape
+
+@Composable
+@ReadOnlyComposable
+fun getSurfaceShape(): Shape = LocalAppearance.current.thumbnailRoundness.surfaceShape()
+
+@Composable
+@ReadOnlyComposable
+fun getDialogShape(): Shape = LocalAppearance.current.thumbnailRoundness.dialogShape()
+
+@Composable
+@ReadOnlyComposable
+fun getSheetShape(): Shape = LocalAppearance.current.thumbnailRoundness.sheetShape()
 
 fun isPersistentQueueEnabled() = getAppSettings().persistentQueue
 fun isPipModeAutoEnabled() = getAppSettings().enablePictureInPictureAuto

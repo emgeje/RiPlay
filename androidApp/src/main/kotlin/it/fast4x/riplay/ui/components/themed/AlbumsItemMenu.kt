@@ -82,6 +82,9 @@ fun AlbumsItemMenu(
     onAddToFavourites: (() -> Unit)? = null,
     disableScrollingText: Boolean,
     onBlacklist: (() -> Unit)? = null,
+    onExport: (() -> Unit)? = null,
+    onRadio: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null,
 ) {
     val appSettingsManager = LocalAppSettingsManager.current
     val appSettings = appSettingsManager.activeSettings.collectAsStateWithLifecycle().value
@@ -113,7 +116,10 @@ fun AlbumsItemMenu(
             onGoToPlaylist = onGoToPlaylist,
             onAddToFavourites = onAddToFavourites,
             disableScrollingText = disableScrollingText,
-            onBlacklist = onBlacklist
+            onBlacklist = onBlacklist,
+            onExport = onExport,
+            onRadio = onRadio,
+            onLocate = onLocate
         )
     } else {
         AnimatedContent(
@@ -153,24 +159,11 @@ fun AlbumsItemMenu(
                 }
 
                 if (isCreatingNewPlaylist && onAddToPlaylist != null) {
-                    InputTextDialog(
+                    NewPlaylistDialog(
                         onDismiss = { isCreatingNewPlaylist = false },
-                        title = stringResource(R.string.enter_the_playlist_name),
-                        value = "",
-                        placeholder = stringResource(R.string.enter_the_playlist_name),
-                        setValue = { text ->
+                        onCreate = { playlist ->
                             onDismiss()
-                            Database.asyncTransaction {
-                                val playlistId = insert(Playlist(name = text))
-                                onAddToPlaylist(
-                                    PlaylistPreview(
-                                        Playlist(
-                                            id = playlistId,
-                                            name = text
-                                        ), 0
-                                    )
-                                )
-                            }
+                            onAddToPlaylist(PlaylistPreview(playlist, 0))
                         }
                     )
 
@@ -556,6 +549,39 @@ fun AlbumsItemMenu(
                             onClick = {
                                 onDismiss()
                                 onBlacklist()
+                            }
+                        )
+                    }
+
+                    onExport?.let { onExport ->
+                        MenuEntry(
+                            icon = R.drawable.export,
+                            text = stringResource(R.string.export_playlist),
+                            onClick = {
+                                onDismiss()
+                                onExport()
+                            }
+                        )
+                    }
+
+                    onRadio?.let { onRadio ->
+                        MenuEntry(
+                            icon = R.drawable.radio,
+                            text = stringResource(R.string.radio),
+                            onClick = {
+                                onDismiss()
+                                onRadio()
+                            }
+                        )
+                    }
+
+                    onLocate?.let { onLocate ->
+                        MenuEntry(
+                            icon = R.drawable.locate,
+                            text = stringResource(R.string.locate_song),
+                            onClick = {
+                                onDismiss()
+                                onLocate()
                             }
                         )
                     }

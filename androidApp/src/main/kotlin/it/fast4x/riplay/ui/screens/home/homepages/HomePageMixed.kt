@@ -5,7 +5,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -82,7 +81,11 @@ import it.fast4x.riplay.ui.screens.settings.isYtLoggedIn
 import it.fast4x.riplay.utils.isLocal
 import it.fast4x.riplay.ui.components.ButtonsRow
 import it.fast4x.riplay.ui.components.themed.IconButton
+import androidx.compose.ui.draw.alpha
+import it.fast4x.riplay.extensions.appviewmodel.rememberIsNetworkConnected
+import it.fast4x.riplay.ui.components.themed.OfflineBanner
 import it.fast4x.riplay.utils.HomeDataCache
+import it.fast4x.riplay.utils.isBlacklisted
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -118,6 +121,7 @@ fun HomePageMixed(
     val menuState = LocalGlobalSheetState.current
     val windowInsets = LocalPlayerAwareWindowInsets.current
     val playEventType = appSettings.playEventsType
+    val isOnline = rememberIsNetworkConnected()
 
     var trending by remember { mutableStateOf<Song?>(null) }
 
@@ -154,7 +158,9 @@ fun HomePageMixed(
     val parentalControlEnabled = appSettings.parentalControlEnabled
 
     val blacklisted = remember {
-        Database.blacklisted(listOf(BlacklistType.Song.name, BlacklistType.Video.name))
+        // Tutte le tipologie: le sezioni Home contengono brani, album, artisti
+        // e playlist, ognuno con la propria entry di blacklist.
+        Database.blacklisted(BlacklistType.entries.map { it.name })
     }.collectAsState(initial = null, context = Dispatchers.IO)
 
     val loadDataMutex = Mutex()
@@ -163,6 +169,8 @@ fun HomePageMixed(
         loadDataMutex.withLock {
             try {
                 withContext(Dispatchers.IO) {
+                    // Ripristina la cache persistente (Home disponibile all'avvio/offline).
+                    HomeDataCache.restoreFromDiskIfNeeded()
 
                     // 1. Charts
                     if (showCharts) {
@@ -197,7 +205,8 @@ fun HomePageMixed(
                         PlayEventsType.MostPlayed -> {
                             val songs = Database.trending(3).distinctUntilChanged().first()
                             val song = songs.firstOrNull { item ->
-                                blacklisted.value?.map { it.path }?.contains(item.id) == false
+                                !blacklisted.value.isBlacklisted(BlacklistType.Song, item.id) &&
+                                        !blacklisted.value.isBlacklisted(BlacklistType.Video, item.id)
                             }
                             val songId = if (song?.isLocal == true) song.mediaId else song?.id
 
@@ -225,7 +234,8 @@ fun HomePageMixed(
                             val songs = Database.lastPlayed(numSongs).distinctUntilChanged().first()
                             val song = (if (playEventType == PlayEventsType.LastPlayed) songs
                             else songs.shuffled()).firstOrNull { item ->
-                                blacklisted.value?.map { it.path }?.contains(item.id) == false
+                                !blacklisted.value.isBlacklisted(BlacklistType.Song, item.id) &&
+                                        !blacklisted.value.isBlacklisted(BlacklistType.Video, item.id)
                             }
                             val songId = if (song?.isLocal == true) song.mediaId else song?.id
 
@@ -274,6 +284,7 @@ fun HomePageMixed(
                             HomeDataCache.homePage = result
                         }
                     }
+                    HomeDataCache.persistToDisk()
                 }
             } catch (e: Exception) {
                 Timber.e("Explore loadData failed: ${e.message}")
@@ -377,10 +388,13 @@ fun HomePageMixed(
                     .background(colorPalette().background0)
                     .fillMaxHeight()
                     .verticalScroll(scrollState)
+                    .alpha(if (isOnline) 1f else 0.55f)
             ) {
 
 
 
+
+                if (!isOnline) OfflineBanner()
 
                 if (UiType.ViMusic.isCurrent())
                     HeaderWithIcon(

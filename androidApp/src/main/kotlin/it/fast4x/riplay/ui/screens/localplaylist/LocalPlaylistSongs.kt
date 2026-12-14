@@ -3,6 +3,7 @@ package it.fast4x.riplay.ui.screens.localplaylist
 
 import it.fast4x.riplay.ui.components.tv.tvFocusRing
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -55,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -149,7 +152,6 @@ import it.fast4x.riplay.commonutils.cleanPrefix
 import it.fast4x.riplay.commonutils.MONTHLY_PREFIX
 import it.fast4x.riplay.commonutils.PINNED_PREFIX
 import it.fast4x.riplay.commonutils.PIPED_PREFIX
-import it.fast4x.riplay.commonutils.YTP_PREFIX
 import it.fast4x.riplay.utils.appContext
 import it.fast4x.riplay.utils.colorPalette
 import it.fast4x.riplay.enums.PlaylistSongsTypeFilter
@@ -179,12 +181,15 @@ import it.fast4x.riplay.utils.matchSong
 import it.fast4x.riplay.utils.isExplicit
 import it.fast4x.riplay.utils.mediaItemToggleLike
 import it.fast4x.riplay.utils.move
-import it.fast4x.riplay.ui.components.themed.FastPlayActionsBar
+import it.fast4x.riplay.ui.components.themed.HeaderAction
+import it.fast4x.riplay.ui.components.themed.HeaderActionsBar
 import it.fast4x.riplay.utils.LazyListContainer
 import it.fast4x.riplay.utils.forcePlay
 import it.fast4x.riplay.utils.removeYTSongFromPlaylist
 import it.fast4x.riplay.utils.removeFromOnlineLikedSong
 import it.fast4x.riplay.utils.updateLocalPlaylist
+import it.fast4x.riplay.utils.convertPlaylistToLocal
+import it.fast4x.riplay.utils.relinkPlaylistToYouTube
 import it.fast4x.riplay.utils.YouTubeSyncQueue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -223,7 +228,8 @@ fun LocalPlaylistSongs(
     val appSettings = appSettingsManager.activeSettings.collectAsStateWithLifecycle().value
 
     val context = LocalContext.current
-    val (colorPalette, typography, thumbnailShape) = LocalAppearance.current
+    val (colorPalette, typography, appearanceRoundness) = LocalAppearance.current
+    val thumbnailShape = appearanceRoundness.shape()
     val binder = LocalPlayerServiceBinder.current
     val menuState = LocalGlobalSheetState.current
     val selectedQueue = LocalSelectedQueue.current
@@ -557,7 +563,9 @@ fun LocalPlaylistSongs(
                             else -> emptyList<MediaItem>()
                         }.let { songs ->
                             songs
-                            .onEach(Database::insert)
+                            // Insert awaited: Database.upsert(SongPlaylistMap) subito
+                            // dopo ha una foreign key verso Song.
+                            .onEach { Database.insertMediaItem(it) }
                             .mapIndexed { position, mediaItem ->
                                 SongPlaylistMap(
                                     songId = mediaItem.mediaId,
@@ -584,8 +592,49 @@ fun LocalPlaylistSongs(
         }
     }
 
-    val shouldSync = remember(playlistPreview?.playlist?.name) {
-        playlistPreview?.playlist?.name?.startsWith(YTP_PREFIX) == true
+    /**
+     * Ricollega la playlist locale a YouTube Music allineando i brani:
+     * se la playlist remota non esiste più viene ricreata, i brani locali
+     * mancanti vengono caricati e quelli remoti mancanti importati.
+     */
+    fun relink() {
+        val playlist = playlistPreview?.playlist ?: return
+        if (!isNetworkConnected) {
+            SmartMessage(
+                message = context.resources.getString(R.string.no_connection),
+                type = PopupType.Error,
+                context = context
+            )
+            return
+        }
+        SmartMessage(
+            message = context.resources.getString(R.string.syncing),
+            durationLong = true,
+            context = context
+        )
+        CoroutineScope(Dispatchers.IO).launch {
+            val result = relinkPlaylistToYouTube(playlist)
+            SmartMessage(
+                message = context.resources.getString(
+                    if (result.isSuccess) R.string.relink_to_yt_success
+                    else R.string.relink_to_yt_failed
+                ),
+                type = if (result.isSuccess) PopupType.Success else PopupType.Error,
+                context = context
+            )
+        }
+    }
+
+    val shouldSync = remember(
+        playlistPreview?.playlist?.browseId,
+        playlistPreview?.playlist?.isYoutubePlaylist
+    ) {
+        // Solo le playlist ancora collegate a YouTube Music vengono
+        // risincronizzate automaticamente all'apertura. Le playlist
+        // convertite in locali (unlink) mantengono il browseId ma non
+        // devono più essere toccate online.
+        val playlist = playlistPreview?.playlist
+        playlist?.isYoutubePlaylist == true && !playlist.browseId.isNullOrBlank()
     }
 
 
@@ -687,7 +736,11 @@ fun LocalPlaylistSongs(
             setValue = { text ->
                 if (isRenaming) {
                     CoroutineScope(Dispatchers.IO).launch {
-                        if (isYtSyncEnabled() && (playlistPreview?.playlist?.isEditable == true)) {
+                        // La rinomina remota avviene solo per playlist ancora
+                        // collegate a YouTube Music (isYoutubePlaylist).
+                        if (isYtSyncEnabled() && (playlistPreview?.playlist?.isEditable == true) &&
+                            (playlistPreview?.playlist?.isYoutubePlaylist == true)
+                        ) {
                             val playlist = playlistPreview?.playlist
                             val remoteId = playlist?.browseId?.let { cleanPrefix(it) }
                             if (playlist != null && remoteId != null) {
@@ -1060,7 +1113,7 @@ fun LocalPlaylistSongs(
                                     Spacer(modifier = Modifier.height(5.dp))
                                     IconInfo(
                                         title = "($unmatchedSongsCount)",
-                                        icon = painterResource(R.drawable.alert)
+                                        icon = painterResource(R.drawable.sync)
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(5.dp))
@@ -1077,43 +1130,56 @@ fun LocalPlaylistSongs(
                                 }
                                 Spacer(modifier = Modifier.height(30.dp))
 
-                                FastPlayActionsBar(
-                                    modifier = Modifier
-                                        .fillMaxWidth(),
-                                    onPlayNowClick = {
-                                            playlistSongs
-                                                .let { songs ->
-                                                    if (songs.isNotEmpty()) {
-                                                        val itemsLimited =
-                                                            if (songs.size > maxSongsInQueue.number) songs
-                                                                .take(maxSongsInQueue.number.toInt()) else songs
-                                                        binder?.stopRadio()
-                                                        binder?.hybridPlayer?.forcePlayFromBeginning(
-                                                            itemsLimited
-                                                                .map(SongEntity::asMediaItem)
-                                                        )
+                            }
 
-                                                    }
-                                                }
+                        }
 
-                                    },
-                                    onShufflePlayClick = {
-                                            playlistSongs
-                                                .let { songs ->
-                                                    if (songs.isNotEmpty()) {
-                                                        val itemsLimited =
-                                                            if (songs.size > maxSongsInQueue.number) songs.shuffled()
-                                                                .take(maxSongsInQueue.number.toInt()) else songs
-                                                        binder?.stopRadio()
-                                                        binder?.hybridPlayer?.forcePlayFromBeginning(
-                                                            itemsLimited.shuffled()
-                                                                .map(SongEntity::asMediaItem)
-                                                        )
-                                                    }
-                                                }
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                                    },
-                                    onSmartRecommendationClick = {
+                        HeaderActionsBar(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            primary = HeaderAction(
+                                icon = R.drawable.play_now,
+                                label = stringResource(R.string.play_now),
+                                enabled = playlistSongs.isNotEmpty(),
+                                onClick = {
+                                    playlistSongs.let { songs ->
+                                        if (songs.isNotEmpty()) {
+                                            val itemsLimited =
+                                                if (songs.size > maxSongsInQueue.number) songs
+                                                    .take(maxSongsInQueue.number.toInt()) else songs
+                                            binder?.stopRadio()
+                                            binder?.hybridPlayer?.forcePlayFromBeginning(
+                                                itemsLimited.map(SongEntity::asMediaItem)
+                                            )
+                                        }
+                                    }
+                                }
+                            ),
+                            secondary = listOf(
+                                HeaderAction(
+                                    icon = R.drawable.shuffle,
+                                    label = stringResource(R.string.shuffle),
+                                    enabled = playlistSongs.isNotEmpty(),
+                                    onClick = {
+                                        playlistSongs.let { songs ->
+                                            if (songs.isNotEmpty()) {
+                                                val itemsLimited =
+                                                    if (songs.size > maxSongsInQueue.number) songs.shuffled()
+                                                        .take(maxSongsInQueue.number.toInt()) else songs
+                                                binder?.stopRadio()
+                                                binder?.hybridPlayer?.forcePlayFromBeginning(
+                                                    itemsLimited.shuffled().map(SongEntity::asMediaItem)
+                                                )
+                                            }
+                                        }
+                                    }
+                                ),
+                                HeaderAction(
+                                    icon = R.drawable.smart_shuffle,
+                                    label = context.resources.getString(R.string.info_smart_recommendation),
+                                    active = isRecommendationEnabled,
+                                    onClick = {
                                         coroutineScope.launch {
                                             appSettingsManager.updateSettings(
                                                 appSettingsManager.activeSettings.value.copy(
@@ -1121,22 +1187,9 @@ fun LocalPlaylistSongs(
                                                 )
                                             )
                                         }
-                                    },
-                                    isRecommendationEnabled = isRecommendationEnabled
+                                    }
                                 )
-
-                            }
-
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .padding(horizontal = 10.dp)
-                                .fillMaxWidth()
+                            )
                         ) {
                             HeaderIconButton(
                                 icon = R.drawable.search_circle,
@@ -1147,68 +1200,6 @@ fun LocalPlaylistSongs(
                                 onLongClick = {
                                     SmartMessage(
                                         context.resources.getString(R.string.search),
-                                        context = context
-                                    )
-                                }
-                            )
-
-                            HeaderIconButton(
-                                icon = R.drawable.pin,
-                                enabled = playlistSongs.isNotEmpty(),
-                                color = if (playlistPreview?.playlist?.name?.startsWith(
-                                        PINNED_PREFIX,
-                                        0,
-                                        true
-                                    ) == true
-                                )
-                                    colorPalette.text else colorPalette.textDisabled,
-                                onClick = {
-                                    Database.asyncTransaction {
-                                        if (playlistPreview?.playlist?.name?.startsWith(
-                                                PINNED_PREFIX,
-                                                0,
-                                                true
-                                            ) == true
-                                        )
-                                            Database.unPinPlaylist(playlistId) else
-                                            Database.pinPlaylist(playlistId)
-                                    }
-                                },
-                                onLongClick = {
-                                    SmartMessage(
-                                        context.resources.getString(R.string.info_pin_unpin_playlist),
-                                        context = context
-                                    )
-                                }
-                            )
-
-                            //if (sortBy == PlaylistSongSortBy.Position && sortOrder == SortOrder.Ascending)
-                            HeaderIconButton(
-                                icon = if (isReorderDisabled) R.drawable.locked else R.drawable.unlocked,
-                                enabled = playlistSongs.isNotEmpty(),
-                                color = if (playlistSongs.isNotEmpty() && isReorderDisabled) colorPalette.text else colorPalette.accent,
-                                onClick = {
-                                    //if (sortBy == PlaylistSongSortBy.Position && sortOrder == SortOrder.Ascending) {
-                                    coroutineScope.launch {
-                                        appSettingsManager.updateSettings(
-                                            appSettingsManager.activeSettings.value.copy(
-                                                isReorderDisabled = !isReorderDisabled,
-                                            )
-                                        )
-                                        if (!isReorderDisabled) {
-                                            appSettingsManager.updateSettings(
-                                                appSettingsManager.activeSettings.value.copy(
-                                                    playlistSongsSortBy = PlaylistSongSortBy.Position,
-                                                    playlistSortOrder = SortOrder.Ascending
-                                                )
-                                            )
-
-                                        }
-                                    }
-                                },
-                                onLongClick = {
-                                    SmartMessage(
-                                        context.resources.getString(R.string.info_lock_unlock_reorder_songs),
                                         context = context
                                     )
                                 }
@@ -1231,7 +1222,7 @@ fun LocalPlaylistSongs(
 
                             if ((playlistPreview?.playlist?.isYoutubePlaylist) == false && unmatchedSongsCount>0) {
                                 HeaderIconButton(
-                                    icon = R.drawable.alert,
+                                    icon = R.drawable.sync,
                                     enabled = playlistSongs.any { !(it.song.id.startsWith(
                                             LOCAL_KEY_PREFIX
                                         ))
@@ -1270,31 +1261,10 @@ fun LocalPlaylistSongs(
 
 
 
-                            HeaderIconButton(
-                                icon = R.drawable.update,
-                                color = colorPalette.text,
-                                onClick = { playlistUpdateDialog = true },
-                                onLongClick = {
-                                    SmartMessage(
-                                        context.resources.getString(R.string.updating_playlist_message),
-                                        context = context
-                                    )
-                                }
-                            )
-
                             GenerateQrButton(
                                 Modifier,
                                 QrType.localPlaylist, playlistId.toString()
                             )
-
-                            if (playlistPreview?.playlist?.browseId != null)
-                                HeaderIconButton(
-                                    icon = R.drawable.share_social,
-                                    color = colorPalette().text,
-                                    onClick = {
-                                        showFastShare = true
-                                    }
-                                )
 
                             HeaderIconButton(
                                 icon = R.drawable.ellipsis_horizontal,
@@ -1353,20 +1323,17 @@ fun LocalPlaylistSongs(
                                                         selectItems = false
                                                     }
                                                 },
-                                                showOnSyncronize = !playlistPreview.playlist.browseId.isNullOrBlank(),
-                                                showUnlink = (!playlistPreview.playlist.browseId.isNullOrBlank()),
+                                                showOnSyncronize = playlistPreview.playlist.isYoutubePlaylist && !playlistPreview.playlist.browseId.isNullOrBlank(),
+                                                showUnlink = playlistPreview.playlist.isYoutubePlaylist && !playlistPreview.playlist.browseId.isNullOrBlank(),
+                                                showRelink = isYtSyncEnabled() && !playlistPreview.playlist.isYoutubePlaylist && !playlistPreview.playlist.isPodcast,
+                                                onRelink = { relink() },
                                                 onSyncronize = { sync() },
+                                                // Converte la playlist sincronizzata in una playlist
+                                                // locale: niente più upload/modifiche sul profilo YT.
                                                 onUnlink = {
                                                     CoroutineScope(Dispatchers.IO).launch {
-                                                        Database.update(
-                                                            playlistPreview.playlist.copy(
-                                                                browseId = null,
-                                                                isYoutubePlaylist = false,
-                                                                isEditable = false
-                                                            )
-                                                        )
+                                                        convertPlaylistToLocal(playlistPreview.playlist)
                                                     }
-
                                                 },
                                                 onRename = {
                                                     if (!isNetworkConnected && playlistPreview.playlist.isYoutubePlaylist && (playlistPreview.playlist.isEditable) && isYtSyncEnabled()) {
@@ -1409,7 +1376,7 @@ fun LocalPlaylistSongs(
                                                             } else if (!isYtSyncEnabled() || !toPlaylistPreview.playlist.isYoutubePlaylist) {
                                                                 playlistSongs.forEachIndexed { index, song ->
                                                                     Database.asyncTransaction {
-                                                                        Database.insert(song.asMediaItem)
+                                                                        Database.insertMediaItem(song.asMediaItem)
                                                                         Database.insert(
                                                                             SongPlaylistMap(
                                                                                 songId = song.asMediaItem.mediaId,
@@ -1434,10 +1401,10 @@ fun LocalPlaylistSongs(
                                                                         ).onSuccess {
                                                                             playlistSongs.forEachIndexed { index, song ->
                                                                                 Database.asyncTransaction {
-                                                                                    Database.insert(
+                                                                                    Database.insertMediaItem(
                                                                                         song.asMediaItem
                                                                                     )
-                                                                                    Database.insert(
+                                                                                    insert(
                                                                                         SongPlaylistMap(
                                                                                             songId = song.asMediaItem.mediaId,
                                                                                             playlistId = toPlaylistPreview.playlist.id,
@@ -1562,6 +1529,33 @@ fun LocalPlaylistSongs(
                                                 onExport = {
                                                     isExporting = true
                                                 },
+                                                onPin = {
+                                                    Database.asyncTransaction {
+                                                        if (playlistPreview?.playlist?.name?.startsWith(PINNED_PREFIX, 0, true) == true)
+                                                            Database.unPinPlaylist(playlistId) else
+                                                            Database.pinPlaylist(playlistId)
+                                                    }
+                                                },
+                                                onLockReorder = {
+                                                    coroutineScope.launch {
+                                                        appSettingsManager.updateSettings(
+                                                            appSettingsManager.activeSettings.value.copy(
+                                                                isReorderDisabled = !isReorderDisabled,
+                                                            )
+                                                        )
+                                                        if (!isReorderDisabled) {
+                                                            appSettingsManager.updateSettings(
+                                                                appSettingsManager.activeSettings.value.copy(
+                                                                    playlistSongsSortBy = PlaylistSongSortBy.Position,
+                                                                    playlistSortOrder = SortOrder.Ascending
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                onUpdate = { playlistUpdateDialog = true },
+                                                onShare = if (playlistPreview?.playlist?.browseId != null)
+                                                    ({ showFastShare = true }) else null,
                                                 onEditThumbnail = {
                                                     openEditThumbnailPicker()
                                                 },
@@ -2051,8 +2045,16 @@ fun LocalPlaylistSongs(
                                         onThumbnailContent = {},
                                         modifier = Modifier
                                             .clickable {
-                                                binder?.stopRadio()
-                                                binder?.hybridPlayer?.forcePlay(it)
+                                                if (!isNetworkConnected && !it.isLocal) {
+                                                    SmartMessage(
+                                                        context.resources.getString(R.string.no_connection),
+                                                        context = context,
+                                                        type = PopupType.Error
+                                                    )
+                                                } else {
+                                                    binder?.stopRadio()
+                                                    binder?.hybridPlayer?.forcePlay(it)
+                                                }
                                             },
 
                                     )
@@ -2265,6 +2267,7 @@ fun LocalPlaylistSongs(
                                                 )
                                         },
                                         modifier = Modifier
+                                            .alpha(if (isNetworkConnected || song.asMediaItem.isLocal) 1f else 0.45f)
                                             .tvFocusRing(focusedScale = 1f)
                                             .combinedClickable(
                                                 //enabled = isReorderDisabled,
@@ -2310,7 +2313,14 @@ fun LocalPlaylistSongs(
                                                     )
                                                 },
                                                 onClick = {
-                                                    if (!selectItems) {
+                                                    if (!isNetworkConnected && !song.asMediaItem.isLocal) {
+                                                        // Offline: i brani online restano visibili ma non avviabili.
+                                                        SmartMessage(
+                                                            context.resources.getString(R.string.no_connection),
+                                                            context = context,
+                                                            type = PopupType.Error
+                                                        )
+                                                    } else if (!selectItems) {
                                                         if (song.song.thumbnailUrl == "") {
                                                             songMatchingDialogEnable = true
                                                             matchingSongEntity = song
@@ -2320,11 +2330,13 @@ fun LocalPlaylistSongs(
 
                                                             playlistSongs
                                                                 .map(SongEntity::asMediaItem)
+                                                                // Offline: in coda entrano solo i brani locali.
+                                                                .let { all -> if (isNetworkConnected) all else all.filter { it.isLocal } }
                                                                 .let { mediaItems ->
                                                                     binder?.stopRadio()
                                                                     binder?.hybridPlayer?.forcePlayAtIndex(
                                                                         mediaItems,
-                                                                        mediaItems.indexOf(song.asMediaItem)
+                                                                        mediaItems.indexOf(song.asMediaItem).coerceAtLeast(0)
                                                                     )
                                                                 }
                                                         }
@@ -2359,10 +2371,12 @@ fun LocalPlaylistSongs(
                     onClick = {
                             playlistSongs
                                 .let { songs ->
-                                    if (songs.isNotEmpty()) {
+                                    // Offline: lo shuffle considera solo i brani locali.
+                                    val playable = if (isNetworkConnected) songs else songs.filter { it.asMediaItem.isLocal }
+                                    if (playable.isNotEmpty()) {
                                         binder?.stopRadio()
                                         binder?.hybridPlayer?.forcePlayFromBeginning(
-                                            songs.shuffled().map(SongEntity::asMediaItem)
+                                            playable.shuffled().map(SongEntity::asMediaItem)
                                         )
                                     }
                                 }

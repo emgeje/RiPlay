@@ -23,19 +23,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation.NavController
-import it.fast4x.riplay.BuildConfig
 import it.fast4x.riplay.Dependencies
 import it.fast4x.riplay.LocalAppSettingsManager
 import it.fast4x.riplay.R
 import it.fast4x.riplay.enums.NavigationBarPosition
 import it.fast4x.riplay.enums.NavRoutes
 import it.fast4x.riplay.enums.PopupType
-import it.fast4x.riplay.musicvault.isMusicVaultPluginAvailable
 import it.fast4x.riplay.extensions.alarm.loadAlarms
 import it.fast4x.riplay.extensions.alarm.nextTriggerAtMillis
 import it.fast4x.riplay.ui.components.themed.Search
@@ -54,7 +51,6 @@ import it.fast4x.riplay.ui.components.themed.settingsSearchBarItem
 import it.fast4x.riplay.ui.components.themed.settingsHeaderItem
 import it.fast4x.riplay.ui.components.themed.settingsGroupHeader
 import it.fast4x.riplay.ui.components.themed.settingsGroupCard
-import it.fast4x.riplay.ui.components.themed.settingsGroupCardWithTitle
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
@@ -129,19 +125,12 @@ fun MiscSettings(
                         Date()
                     )}")
                 } catch (e: ActivityNotFoundException) {
-                    SmartMessage("Couldn't find an application to create documents",
+                    SmartMessage(context.resources.getString(R.string.info_not_find_app_create_doc),
                         type = PopupType.Warning, context = context)
                 }
             }
         )
     }
-
-    val musicVaultEnabled = appSettings.musicVaultEnabled
-    // Flag visibile SOLO quando un plugin compatibile (protocollo MusicVault)
-    // e' installato sul dispositivo. La configurazione vive nel plugin.
-    val musicVaultPluginAvailable = remember { isMusicVaultPluginAvailable(context) }
-
-    val uriHandler = LocalUriHandler.current
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -189,52 +178,23 @@ fun MiscSettings(
 
 
 
-            if (BuildConfig.FLAVOR == "full") {
-
-                settingsGroupHeader(title = "Plugins")
-
-                if (search.matchesAny(R.string.settings_music_vault_title)) {
-                    settingsGroupCard {
-
-                        // Unico elemento della sezione: il flag di attivazione/disattivazione
-                        // del plugin, mostrato solo se un plugin compatibile e' installato.
-                        if (musicVaultPluginAvailable) {
-                            SwitchSettingEntry(
-                                title = stringResource(R.string.settings_music_vault_title),
-                                text = "",
-                                isChecked = musicVaultEnabled,
-                                onCheckedChange = { enabled ->
-                                    coroutineScope.launch {
-                                        appSettingsManager.updateSettings(
-                                            appSettingsManager.activeSettings.value.copy(
-                                                musicVaultEnabled = enabled
-                                            )
-                                        )
-                                    }
-                                }, icon = R.drawable.cd,
-                            )
-                        } else {
-                            SettingsEntry(
-                                title = stringResource(R.string.settings_plugins_no_plugins_detected),
-                                text = stringResource(R.string.settings_plugins_click_to_visit_the_github_plugins_page),
-                                onClick = {
-                                    uriHandler.openUri("https://github.com/fast4x/MusicVault")
-                                },
-                            )
-                        }
-                    }
-                }
-
-            }
-
             if (search.matchesAny(R.string.settings_title_on_device_music_folder, R.string.settings_music_vault_restore_default_folder)) {
                 settingsGroupHeader(title = context.resources.getString(R.string.settings_title_on_device_music_folder))
 
-
                 settingsGroupCard {
-
-                    FolderSetting("")
-            
+                    // Cartella di riferimento per la libreria on-device (OnDeviceViewModel).
+                    // Resta il campo "folderPath": nessuna modifica al flusso HomeSongs/OnDevice.
+                    FolderSetting(
+                        title = "",
+                        value = appSettings.folderPath,
+                        onValueChange = { newPath ->
+                            coroutineScope.launch {
+                                appSettingsManager.updateSettings(
+                                    appSettingsManager.activeSettings.value.copy(folderPath = newPath)
+                                )
+                            }
+                        }
+                    )
                 }
             }
 
@@ -253,6 +213,28 @@ fun MiscSettings(
                         showChevron = true,
                         onClick = { navController.navigate(NavRoutes.alarm.name) }
                     )
+
+                }
+            }
+
+            if (search.matchesAny(R.string.title_qrcode_to_actions, R.string.enable_create_and_read_qrcode, R.string.info_create_and_read_qr_code_for_artist_album_playlist_song)) {
+                settingsGroupHeader(title = context.resources.getString(R.string.title_qrcode_to_actions))
+
+                settingsGroupCard {
+
+                    if (search.matchesAny(R.string.title_qrcode_to_actions)) {
+                        SwitchSettingEntry(
+                            title = stringResource(R.string.enable_create_and_read_qrcode),
+                            text = stringResource(R.string.info_create_and_read_qr_code_for_artist_album_playlist_song),
+                            isChecked = appSettings.qrCodeToActions,
+                            onCheckedChange = {
+                                coroutineScope.launch {
+                                    val new = appSettingsManager.activeSettings.value.copy(qrCodeToActions = it)
+                                    appSettingsManager.updateSettings(new)
+                                }
+                            }, icon = R.drawable.qr_code_reader,
+                        )
+                    }
 
                 }
             }
@@ -295,6 +277,8 @@ fun MiscSettings(
                         }, icon = R.drawable.text,
                     )
                     ImportantSettingsDescription(text = stringResource(R.string.restart_is_not_required))
+                    SettingsGroupDivider()
+
                     ButtonBarSettingEntry(
                         isEnabled = logDebugEnabled,
                         title = stringResource(R.string.export_log),
@@ -305,6 +289,8 @@ fun MiscSettings(
                             isExporting = true
                         }
                     )
+                    SettingsGroupDivider()
+
                     ButtonBarSettingEntry(
                         title = stringResource(R.string.export_crash_log),
                         text = stringResource(R.string.is_always_enabled),

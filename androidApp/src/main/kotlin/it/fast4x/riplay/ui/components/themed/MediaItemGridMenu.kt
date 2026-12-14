@@ -2,6 +2,7 @@ package it.fast4x.riplay.ui.components.themed
 
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
@@ -112,7 +113,6 @@ fun NonQueuedMediaItemGridMenu(
     modifier: Modifier = Modifier,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onHideFromDatabase: (() -> Unit)? = null,
-    onRemoveFromQuickPicks: (() -> Unit)? = null,
     disableScrollingText: Boolean,
     onBlacklist: (() -> Unit)? = null,
 ) {
@@ -138,7 +138,6 @@ fun NonQueuedMediaItemGridMenu(
         onEnqueue = { binder?.hybridPlayer?.enqueue(mediaItem, context, it) },
         onRemoveFromPlaylist = onRemoveFromPlaylist,
         onHideFromDatabase = onHideFromDatabase,
-        onRemoveFromQuickPicks = onRemoveFromQuickPicks,
         disableScrollingText = disableScrollingText,
         onBlacklist = onBlacklist,
     )
@@ -160,7 +159,6 @@ fun BaseMediaItemGridMenu(
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onHideFromDatabase: (() -> Unit)? = null,
     onDeleteFromDatabase: (() -> Unit)? = null,
-    onRemoveFromQuickPicks: (() -> Unit)? = null,
     onClosePlayer: (() -> Unit)? = null,
     onGoToPlaylist: ((Long) -> Unit)? = null,
     onAddToPreferites: (() -> Unit)? = null,
@@ -186,7 +184,7 @@ fun BaseMediaItemGridMenu(
         onAddToPlaylist = { playlist, position ->
             if (!isYtSyncEnabled() || !playlist.isYoutubePlaylist){
                 Database.asyncTransaction {
-                    Database.insert(mediaItem)
+                    Database.insertMediaItem(mediaItem)
                     insert(
                         SongPlaylistMap(
                             songId = mediaItem.mediaId,
@@ -231,7 +229,6 @@ fun BaseMediaItemGridMenu(
             context.startActivity(Intent.createChooser(sendIntent, null))
         },
          */
-        onRemoveFromQuickPicks = onRemoveFromQuickPicks,
         onGoToPlaylist = {
             navController.navigate(route = "${NavRoutes.localPlaylist.name}/$it")
         },
@@ -264,7 +261,7 @@ fun MiniMediaItemGridMenu(
         onAddToPlaylist = { playlist, position ->
             if (!isYtSyncEnabled() || !playlist.isYoutubePlaylist){
                 Database.asyncTransaction {
-                    Database.insert(mediaItem)
+                    Database.insertMediaItem(mediaItem)
                     insert(
                         SongPlaylistMap(
                             songId = mediaItem.mediaId,
@@ -314,7 +311,6 @@ fun MediaItemGridMenu (
     onAddToPlaylist: ((Playlist, Int) -> Unit)? = null,
     onGoToAlbum: ((String) -> Unit)? = null,
     onGoToArtist: ((String) -> Unit)? = null,
-    onRemoveFromQuickPicks: (() -> Unit)? = null,
     onGoToPlaylist: ((Long) -> Unit)?,
     onInfo: (() -> Unit)? = null,
     onSelectUnselect: (() -> Unit)? = null,
@@ -739,14 +735,11 @@ fun MediaItemGridMenu (
             }
 
             if (isCreatingNewPlaylist && onAddToPlaylist != null) {
-                InputTextDialog(
+                NewPlaylistDialog(
                     onDismiss = { isCreatingNewPlaylist = false },
-                    title = stringResource(R.string.enter_the_playlist_name),
-                    value = "",
-                    placeholder = stringResource(R.string.enter_the_playlist_name),
-                    setValue = { text ->
+                    onCreate = { playlist ->
                         onDismiss()
-                        onAddToPlaylist(Playlist(name = text), 0)
+                        onAddToPlaylist(playlist, 0)
                     }
                 )
             }
@@ -1146,19 +1139,6 @@ fun MediaItemGridMenu (
                         onClick = {
                             //onDismiss()
                             onDeleteFromDatabase()
-                        }
-                    )
-                }
-
-                if (!isLocal) onRemoveFromQuickPicks?.let { onRemoveFromQuickPicks ->
-                    GridMenuItem(
-                        icon = R.drawable.trash,
-                        title = R.string.hide_from_quick_picks,
-                        colorIcon = colorPalette.text,
-                        colorText = colorPalette.text,
-                        onClick = {
-                            onDismiss()
-                            onRemoveFromQuickPicks()
                         }
                     )
                 }

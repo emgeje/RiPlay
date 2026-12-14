@@ -82,6 +82,7 @@ fun PlaylistsItemGridMenu(
     onAddToPlaylist: ((PlaylistPreview) -> Unit)? = null,
     showOnSyncronize: Boolean = false,
     showLinkUnlink: Boolean = false,
+    showRelink: Boolean = false,
     onSyncronize: (() -> Unit)? = null,
     onRenumberPositions: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
@@ -91,12 +92,20 @@ fun PlaylistsItemGridMenu(
     onExport: (() -> Unit)? = null,
     onImport: (() -> Unit)? = null,
     onImportFavorites: (() -> Unit)? = null,
+    onToggleHiddenSongs: (() -> Unit)? = null,
+    hiddenSongsVisible: Boolean = false,
     onEditThumbnail: (() -> Unit)? = null,
     onResetThumbnail: (() -> Unit)? = null,
     onGoToPlaylist: ((Long) -> Unit)? = null,
     onUnlink: (() -> Unit)? = null,
+    onRelink: (() -> Unit)? = null,
     onBlacklist: (() -> Unit)? = null,
-    disableScrollingText: Boolean
+    disableScrollingText: Boolean,
+    onPin: (() -> Unit)? = null,
+    onLockReorder: (() -> Unit)? = null,
+    onUpdate: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onLocate: (() -> Unit)? = null,
     ) {
     var isViewingPlaylists by remember {
         mutableStateOf(false)
@@ -147,24 +156,11 @@ fun PlaylistsItemGridMenu(
             }
 
             if (isCreatingNewPlaylist && onAddToPlaylist != null) {
-                InputTextDialog(
+                NewPlaylistDialog(
                     onDismiss = { isCreatingNewPlaylist = false },
-                    title = stringResource(R.string.enter_the_playlist_name),
-                    value = "",
-                    placeholder = stringResource(R.string.enter_the_playlist_name),
-                    setValue = { text ->
+                    onCreate = { playlist ->
                         onDismiss()
-                        Database.asyncTransaction {
-                            val playlistId = insert(Playlist(name = text))
-                            onAddToPlaylist(
-                                PlaylistPreview(
-                                    Playlist(
-                                        id = playlistId,
-                                        name = text
-                                    ), 0
-                                )
-                            )
-                        }
+                        onAddToPlaylist(PlaylistPreview(playlist, 0))
                     }
                 )
             }
@@ -359,6 +355,7 @@ fun PlaylistsItemGridMenu(
                             )
                         }
                     }
+
                 }
             }
         } else {
@@ -489,6 +486,19 @@ fun PlaylistsItemGridMenu(
                         onClick = {
                             onDismiss()
                             onLinkUnlink()
+                        }
+                    )
+                }
+
+                if (showRelink) onRelink?.let { onRelinkClick ->
+                    GridMenuItem(
+                        icon = R.drawable.cloud,
+                        title = R.string.relink_to_yt,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onRelinkClick()
                         }
                     )
                 }
@@ -635,6 +645,20 @@ fun PlaylistsItemGridMenu(
                     )
                 }
 
+                onToggleHiddenSongs?.let { onToggleHiddenSongs ->
+                    GridMenuItem(
+                        icon = if (hiddenSongsVisible) R.drawable.eye else R.drawable.eye_off,
+                        title = if (hiddenSongsVisible) R.string.hide_hidden_songs
+                        else R.string.show_hidden_songs,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onToggleHiddenSongs()
+                        }
+                    )
+                }
+
                 onEditThumbnail?.let { onEditThumbnail ->
                     GridMenuItem(
                         icon = R.drawable.image,
@@ -670,6 +694,71 @@ fun PlaylistsItemGridMenu(
                         onClick = {
                             onDismiss()
                             onBlacklist()
+                        }
+                    )
+                }
+
+                onPin?.let {
+                    GridMenuItem(
+                        icon = R.drawable.pin,
+                        title = R.string.pin_unpin_playlist,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onPin()
+                        }
+                    )
+                }
+
+                onLockReorder?.let {
+                    GridMenuItem(
+                        icon = R.drawable.locked,
+                        title = R.string.lock_unlock_reorder_songs,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onLockReorder()
+                        }
+                    )
+                }
+
+                onUpdate?.let {
+                    GridMenuItem(
+                        icon = R.drawable.update,
+                        title = R.string.update_playlist,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onUpdate()
+                        }
+                    )
+                }
+
+                onShare?.let {
+                    GridMenuItem(
+                        icon = R.drawable.share_social,
+                        title = R.string.share_with_external_app,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onShare()
+                        }
+                    )
+                }
+
+                onLocate?.let {
+                    GridMenuItem(
+                        icon = R.drawable.locate,
+                        title = R.string.locate_song,
+                        colorIcon = colorPalette.text,
+                        colorText = colorPalette.text,
+                        onClick = {
+                            onDismiss()
+                            onLocate()
                         }
                     )
                 }

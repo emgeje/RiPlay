@@ -2,6 +2,7 @@ package it.fast4x.riplay.ui.screens.player.common
 
 import it.fast4x.riplay.data.update
 import it.fast4x.riplay.data.insert
+import it.fast4x.riplay.data.insertMediaItem
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -165,6 +166,7 @@ import it.fast4x.riplay.utils.enqueue
 import it.fast4x.riplay.utils.getIconQueueLoopState
 import it.fast4x.riplay.utils.getScreenDimensions
 import it.fast4x.riplay.utils.insertOrUpdateBlacklist
+import it.fast4x.riplay.utils.isBlacklistedSong
 import it.fast4x.riplay.utils.isLandscape
 import it.fast4x.riplay.utils.isVideo
 import it.fast4x.riplay.utils.setQueueLoopState
@@ -557,10 +559,11 @@ fun Queue(
                     }
 
                     // 3. CALCOLO STRUTTURALE DELLA BLACKLIST A MONTE
-                    val blacklistedPaths = blacklisted.value?.map { it.path }?.toSet().orEmpty()
+                    val blacklistEntries = blacklisted.value.orEmpty()
                     finalFilteredWindows = queueFiltered.filter { item ->
-                        (item.mediaItem.mediaId !in blacklistedPaths) ||
-                                (item.mediaItem.isVideo == !excludeSongsIfAreVideos)
+                        // Il vecchio OR col filtro video faceva riapparire in coda
+                        // una delle due categorie (brani o video) anche se blacklistata.
+                        !blacklistEntries.isBlacklistedSong(item.mediaItem.mediaId)
                     }
 //        finalFilteredWindows = queueFiltered.filter { item ->
 //            val isNotBlacklisted =
@@ -1477,7 +1480,7 @@ fun Queue(
                                                     if (!isYtSyncEnabled() || !playlistPreview.playlist.isYoutubePlaylist) {
                                                         windows?.forEachIndexed { index, song ->
                                                             Database.asyncTransaction {
-                                                                Database.insert(song.mediaItem)
+                                                                Database.insertMediaItem(song.mediaItem)
                                                                 insert(
                                                                     SongPlaylistMap(
                                                                         songId = song.mediaItem.mediaId,
@@ -1508,7 +1511,7 @@ fun Queue(
                                                     if (!isYtSyncEnabled() || !playlistPreview.playlist.isYoutubePlaylist) {
                                                         listMediaItems.forEachIndexed { index, song ->
                                                             Database.asyncTransaction {
-                                                                Database.insert(song)
+                                                                Database.insertMediaItem(song)
                                                                 insert(
                                                                     SongPlaylistMap(
                                                                         songId = song.mediaId,

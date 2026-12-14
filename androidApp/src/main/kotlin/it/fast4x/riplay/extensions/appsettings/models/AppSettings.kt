@@ -7,6 +7,7 @@ import it.fast4x.riplay.enums.ArtistSortBy
 import it.fast4x.riplay.enums.ArtistsType
 import it.fast4x.riplay.enums.AudioQualityFormat
 import it.fast4x.riplay.enums.BuiltInPlaylist
+import it.fast4x.riplay.enums.PlaylistCreationMode
 import it.fast4x.riplay.enums.CastType
 import it.fast4x.riplay.enums.CheckUpdateState
 import it.fast4x.riplay.enums.CoilDiskCacheMaxSize
@@ -25,6 +26,7 @@ import it.fast4x.riplay.enums.ImportPlaylistType
 import it.fast4x.riplay.enums.Languages
 import it.fast4x.riplay.enums.LastFmScrobbleType
 import it.fast4x.riplay.enums.ListenBrainzScrobbleType
+import it.fast4x.riplay.enums.LocalHiResMode
 import it.fast4x.riplay.enums.ExoPlayerCacheLocation
 import it.fast4x.riplay.enums.ExoPlayerDiskCacheMaxSize
 import it.fast4x.riplay.enums.MaxSongs
@@ -68,6 +70,7 @@ import it.fast4x.riplay.enums.WidgetAccentColor
 import it.fast4x.riplay.enums.WidgetBackground
 import it.fast4x.riplay.enums.WidgetBadgePosition
 import it.fast4x.riplay.enums.WidgetTheme
+import it.fast4x.riplay.enums.YouTubeVideoQuality
 import it.fast4x.riplay.extensions.smoothloader.LoaderStyle
 import kotlinx.serialization.Serializable
 import java.net.Proxy
@@ -137,6 +140,12 @@ data class AppSettings(
     val enableYtLogin: Boolean = false,
     val enableYtSync: Boolean = true,
     val isEnabledLastFM: Boolean = false,
+    // MusicBrainz (https://musicbrainz.org): pipeline di arricchimento
+    // (metadati artisti/album, relazioni, nuove uscite, raccomandazioni).
+    // Flag globale: quando OFF nessuna chiamata di rete verso MusicBrainz /
+    // Wikipedia e i worker periodici della pipeline vengono annullati.
+    // Default true per mantenere il comportamento storico.
+    val isEnabledMusicBrainz: Boolean = true,
     // ZoundHub (https://zoundhub.com): directory open source di segnali AI.
     // Abilita il badge AI su artisti/album/brani (segnale a livello ARTISTA
     // propagato alle release) e il catalogo locale con aggiornamento manuale
@@ -183,7 +192,12 @@ data class AppSettings(
     val musicVaultEnabled: Boolean = false,
     val musicVaultDisclaimerAccepted: Boolean = false,
     val musicVaultPath: String = "",
+    // Plugin abilitati, chiave = id del catalogo ("musicvault", ...).
+    // musicVaultEnabled resta come mirror legacy per un eventuale downgrade.
+    val enabledPluginIds: Set<String> = emptySet(),
     val isShowingThumbnailInLockscreen: Boolean = true,
+    // Modalità medley: durata massima in secondi di riproduzione di ogni brano
+    // prima di passare al successivo. 0 = modalità disattivata (nessun job attivo).
     val playbackDuration: Float = 0f,
     val playbackSpeed: Float = 1f,
     val playbackPitch: Float = 1f,
@@ -196,6 +210,10 @@ data class AppSettings(
     // riavvio del server (gestito da PlayerService.startObservingSettings).
     val maBridgeEnabled: Boolean = false,
     val skipSilenceEnabled: Boolean = false,
+    // Uscita audio Hi-Res (PCM float) per la riproduzione locale/WebDAV.
+    // In media3 float e catena velocità/skip-silenzio si escludono: vedi
+    // LocalHiResMode e PlayerService.createRendersFactory.
+    val localHiResMode: LocalHiResMode = LocalHiResMode.Auto,
     val stateDuration: Float = 0f,
     val stateMediaId: String = "",
     val isPauseOnVolumeZeroEnabled: Boolean = false,
@@ -267,9 +285,17 @@ data class AppSettings(
     val artistType: ArtistsType = ArtistsType.Favorites,
     val playlistType: PlaylistType = PlaylistType.Playlist,
     val importPlaylistType: ImportPlaylistType = ImportPlaylistType.Riplay,
+    /**
+     * Comportamento di default quando si crea una nuova playlist e la
+     * sincronizzazione con YouTube Music è attiva: chiedi (default), crea
+     * solo locale oppure sincronizza con il profilo.
+     */
+    val playlistCreationMode: PlaylistCreationMode = PlaylistCreationMode.Ask,
     val shortOnDeviceFolderName: Boolean = false,
     val homeScreenTabIndex: Int = 0,
     val builtInPlaylist: BuiltInPlaylist = BuiltInPlaylist.Favorites,
+    /** Filtro per origine della lista canzoni (0 = Tutto). Persistito come ordinale. */
+    val songsOriginFilter: Int = 0,
     val includeLocalSongs: Boolean = true,
     val autoShuffle: Boolean = false,
     val topPlaylistPeriod: TopPlaylistPeriod = TopPlaylistPeriod.PastWeek,
@@ -293,6 +319,24 @@ data class AppSettings(
      * con l'UA nativo fa un retry per-video con l'UA desktop (NativeUaFallbackPolicy).
      */
     val youtubeNativeUserAgent: Boolean = true,
+    /**
+     * Qualità preferita del player YouTube online. Scritta nella memoria qualità di YouTube prima del load
+     * (AYP `YouTubePlayerVideoQuality`): è una preferenza, YouTube può comunque scegliere altro in base a
+     * dimensione del player e rete. Auto = nessun preset.
+     */
+    val youtubeVideoQuality: YouTubeVideoQuality = YouTubeVideoQuality.Auto,
+    /**
+     * Risparmio dati YouTube: limita la qualità video a 360p e disattiva il precaricamento del brano
+     * successivo, su qualsiasi rete. La qualità audio non viene toccata (YouTube può comunque scegliere
+     * diversamente in base a player/rete).
+     */
+    val youtubeDataSaving: Boolean = false,
+    /**
+     * Applica il risparmio dati solo quando la rete attiva è a consumo (rete mobile / hotspot).
+     * Default false: chi ha un piano dati capiente mantiene la qualità scelta anche in mobilità.
+     * Ignorato quando [youtubeDataSaving] è true (che vale su tutte le reti).
+     */
+    val youtubeDataSavingOnMobile: Boolean = false,
     val dnsOverHttpsType: DnsOverHttpsType = DnsOverHttpsType.None,
     val handleAudioFocusEnabled: Boolean = true,
     val showShuffleSongsAA: Boolean = true,
@@ -336,4 +380,10 @@ data class AppSettings(
     val widgetShowProgress: Boolean = true
 
 )
+
+/**
+ * true se il plugin [pluginId] è abilitato dall'utente.
+ * Chiave = `id` del catalogo (es. "musicvault").
+ */
+fun AppSettings.isPluginEnabled(pluginId: String): Boolean = pluginId in enabledPluginIds
 

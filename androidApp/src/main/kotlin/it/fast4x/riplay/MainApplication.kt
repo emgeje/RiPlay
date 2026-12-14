@@ -17,9 +17,11 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import it.fast4x.environment.Environment
 import it.fast4x.riplay.data.registerAndroidDatabase
 import it.fast4x.riplay.data.Database
 import it.fast4x.riplay.enums.CoilDiskCacheMaxSize
+import it.fast4x.riplay.enums.DnsOverHttpsType
 import it.fast4x.riplay.extensions.appforegroundtracker.AppForegroundTracker
 import it.fast4x.riplay.extensions.appviewmodel.AppViewModel
 import it.fast4x.riplay.extensions.appviewmodel.models.NetworkConnectivity
@@ -42,13 +44,17 @@ import it.fast4x.riplay.extensions.musicbrainz.MusicBrainz
 import it.fast4x.riplay.extensions.musicbrainz.workers.WorkScheduler
 import it.fast4x.riplay.extensions.musicbrainz.workers.WorkerDependencies
 import it.fast4x.riplay.musicvault.initializeMusicVault
+import it.fast4x.riplay.plugins.isMusicVaultFeatureAvailable
 import it.fast4x.riplay.server.installAndroidMusicAssistantBridge
 import it.fast4x.riplay.server.installAndroidRelayServer
 import it.fast4x.riplay.services.playback.PlayerService
 import it.fast4x.riplay.extensions.scheduled.workers.YouTubeSyncWorker
+import it.fast4x.riplay.utils.CustomHttpClient
 import it.fast4x.riplay.utils.InitializeEnvironment
 import it.fast4x.riplay.utils.YouTubeSyncQueue
 import it.fast4x.riplay.utils.isTVDevice
+import it.fast4x.riplay.utils.isValidHttpUrl
+import it.fast4x.riplay.utils.applyWebViewProxy
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +62,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import timber.log.Timber
@@ -154,6 +163,44 @@ class MainApplication : Application(), ImageLoaderFactory {
             appearanceSettingsManager.initialize()
         }
 
+        Environment.onDnsFallback = { previousDns, hostname, cause ->
+            Timber.w(
+                cause,
+                "MainApplication DoH ($previousDns) failed for $hostname; falling back to system DNS"
+            )
+            appScopeIO.launch {
+                runCatching {
+                    val currentSettings = appSettingsManager.activeSettings.value
+                    if (currentSettings.dnsOverHttpsType != DnsOverHttpsType.None) {
+                        appSettingsManager.updateSettings(
+                            currentSettings.copy(dnsOverHttpsType = DnsOverHttpsType.None)
+                        )
+                    }
+                }.onFailure {
+                    Timber.e(it, "MainApplication failed to persist DNS fallback to None")
+                }
+            }
+        }
+        val initialSettings = appSettingsManager.activeSettings.value
+        val initialCustomDns = initialSettings.customDnsOverHttpsServer
+            .takeIf { isValidHttpUrl(it) }
+        Environment.customDnsToUse = initialCustomDns
+        Environment.dnsToUse = initialSettings.dnsOverHttpsType.type
+
+        // Proxy per le WebView impostato il prima possibile (process-wide, via androidx.webkit).
+        // Le WebView (player AYP, login YouTube, ecc.) vengono create piu' tardi: applicarlo
+        // qui garantisce che il proxy sia gia' attivo al primo caricamento.
+        runCatching {
+            applyWebViewProxy(
+                proxyEnabled = initialSettings.proxyEnabled,
+                host = initialSettings.proxyHostname,
+                port = initialSettings.proxyPort,
+                mode = initialSettings.proxyMode
+            )
+        }.onFailure {
+            Timber.e(it, "MainApplication applyWebViewProxy failed")
+        }
+
         /***** CRASH LOG ALWAYS ENABLED *****/
         val logDir = getLogDir()
         Thread.setDefaultUncaughtExceptionHandler(CrashReporter(logDir.absolutePath))
@@ -199,7 +246,7 @@ class MainApplication : Application(), ImageLoaderFactory {
         runCatching { AppUpdateTracker.onProcessStart(this) }
             .onFailure { Timber.e("MainApplication AppUpdateTracker.onProcessStart failed: $it") }
 
-        if (BuildConfig.FLAVOR == "full") {
+        if (isMusicVaultFeatureAvailable()) {
             initializeMusicVault(appScopeIO, this@MainApplication)
         }
 
@@ -255,18 +302,55 @@ class MainApplication : Application(), ImageLoaderFactory {
         // Su TV non si schedula nulla e si annullano i job eventualmente
         // persistiti da versioni precedenti (WorkManager li conserva
         // anche tra riavvii e aggiornamenti dell'app).
+        // Stesso comportamento quando l'utente disattiva MusicBrainz
+        // dall'impostazione in GeneralSettings: nessuna chiamata di rete
+        // né lavoro periodico della pipeline.
+        val musicBrainzEnabled = initialSettings.isEnabledMusicBrainz
         if (isTvDevice) {
             try {
                 WorkScheduler.cancelAllForTv(this)
             } catch (e: Exception) {
                 Timber.e("MainApplication WorkScheduler.cancelAllForTv error...")
             }
-        } else {
+        } else if (musicBrainzEnabled) {
             try {
                 WorkScheduler.scheduleAll(this)
             } catch (e: Exception) {
                 Timber.e("MainApplication WorkScheduler.scheduleAll error...")
             }
+        } else {
+            Timber.i("MainApplication: MusicBrainz disattivato — pipeline/worker non schedulati")
+            try {
+                WorkScheduler.cancelAll(this, reason = "MusicBrainz disattivato")
+            } catch (e: Exception) {
+                Timber.e("MainApplication WorkScheduler.cancelAll error...")
+            }
+        }
+
+        // Reagisce ai cambi dell'impostazione senza riavvio: quando si
+        // abilita MusicBrainz si rischedula la pipeline, quando si disabilita
+        // si annullano i job persistenti. `drop(1)` salta il valore iniziale
+        // già gestito sopra; su TV la pipeline resta sempre spenta.
+        appScopeMain.launch {
+            appSettingsManager.activeSettings
+                .map { it.isEnabledMusicBrainz }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { enabled ->
+                    if (isTvDevice) return@collect
+                    try {
+                        if (enabled) {
+                            WorkScheduler.scheduleAll(this@MainApplication)
+                        } else {
+                            WorkScheduler.cancelAll(
+                                this@MainApplication,
+                                reason = "MusicBrainz disattivato"
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Timber.e(e, "MainApplication: aggiornamento worker MusicBrainz fallito")
+                    }
+                }
         }
 
         // Avvia caricamento profilo + refresh UI
@@ -572,8 +656,13 @@ class MainApplication : Application(), ImageLoaderFactory {
             else -> coilDiskCacheMaxSize.bytes
         }
 
-
         return ImageLoader.Builder(this)
+            // Usa il client OkHttp condiviso dell'app: stessi timeout, proxy, DoH e logging.
+            // La variante senza HTTP cache evita il doppio caching (Coil ha già la sua DiskCache).
+            // Si usa l'overload lazy di callFactory: è quello raccomandato da Coil perché
+            // il client viene creato alla prima richiesta di rete (background thread) e non
+            // durante il primo accesso al loader sul main thread.
+            .callFactory { CustomHttpClient.okHttpClientWithoutCache }
             .crossfade(true)
             //.allowHardware(if (isAtLeastAndroid8) true else false)
             //.bitmapConfig(if (isAtLeastAndroid8) Bitmap.Config.HARDWARE else Bitmap.Config.ARGB_8888)

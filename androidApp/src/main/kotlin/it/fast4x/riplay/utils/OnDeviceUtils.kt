@@ -6,13 +6,12 @@ import it.fast4x.riplay.data.Database
 import it.fast4x.riplay.enums.OnDeviceFolderSortBy
 import it.fast4x.riplay.enums.SortOrder
 import it.fast4x.riplay.extensions.ondevice.Folder
-import it.fast4x.riplay.data.models.OnDeviceBlacklistPath
+import it.fast4x.riplay.data.models.Blacklist
 import it.fast4x.riplay.data.models.Song
 import it.fast4x.riplay.data.models.SongEntity
 import it.fast4x.riplay.enums.BlacklistType
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import timber.log.Timber
 
 class OnDeviceOrganize {
@@ -43,6 +42,43 @@ class OnDeviceOrganize {
                 }
             }
         }
+        /**
+         * Estrae il path relativo (senza volume) dalla cartella configurata in
+         * impostazioni ("On device music folder" -> AppSettings.folderPath):
+         *  - "" oppure "/"              -> "" (nessun filtro)
+         *  - "/Music"                   -> "Music"     (memoria interna)
+         *  - "/storage/<vol>/Musik/..." -> "Musik/..." (scheda SD / volume secondario)
+         */
+        fun relativeFolderFromConfiguredPath(folderPath: String): String {
+            val f = folderPath.trim()
+            return when {
+                f.isEmpty() || f == "/" -> ""
+                f.startsWith("/storage/") -> {
+                    val parts = f.split("/")
+                    if (parts.size >= 4) parts.drop(3).joinToString("/") else ""
+                }
+                f.startsWith("/") -> f.substring(1)
+                else -> f
+            }.trim('/')
+        }
+
+        /**
+         * `true` se la cartella del brano corrisponde a [relativeFolder] (path
+         * relativo al volume, già normalizzato). Confronta con `Song.folder`, che
+         * su Android 10+ è `RELATIVE_PATH` (es. "Musik/DickBrave/") e su versioni
+         * precedenti è il path assoluto della directory del file. Un
+         * [relativeFolder] vuoto NON filtra (ritorna `true` per tutti i brani).
+         */
+        fun matchesRelativeFolder(songFolder: String?, relativeFolder: String): Boolean {
+            if (relativeFolder.isEmpty()) return true
+            val f = songFolder?.trim('/') ?: return false
+            if (f.isEmpty()) return false
+            return f == relativeFolder ||
+                f.startsWith("$relativeFolder/") ||
+                f.endsWith("/$relativeFolder") ||
+                f.contains("/$relativeFolder/")
+        }
+
         fun organizeSongsIntoFolders(songs: List<Song>): Folder {
             val rootFolder = Folder("/", fullPath = "/")
 
@@ -114,32 +150,33 @@ class OnDeviceOrganize {
 }
 
 class OnDeviceBlacklist() {
-    var paths: List<OnDeviceBlacklistPath> = emptyList()
-
-    init {
-
-            CoroutineScope(Dispatchers.IO).launch {
-                paths = try {
-                    Database.blacklistedN(
-                        listOf(
-                            BlacklistType.Song.name,
-                            BlacklistType.Video.name,
-                            BlacklistType.Folder.name
-                        )
-                    )
-                        .map { OnDeviceBlacklistPath(path = it.path) }
-                } catch (e: Exception) {
-                    Timber.e("OnDeviceBlacklist error ${e.stackTraceToString()}")
-                    emptyList()
-                }
-            }
-
-
+    /**
+     * Entry abilitate (Song/Video/Folder) caricate in modo SINCRONO.
+     *
+     * Prima il caricamento avveniva in una coroutine lanciata da `init`: la
+     * scansione di MediaStore chiamava subito `checkIf()` con la lista ancora
+     * vuota, quindi la blacklist non veniva mai applicata ai brani on-device.
+     * Il costruttore è usato solo dentro `loadAudioFilesInternal()` (IO thread).
+     */
+    val entries: List<Blacklist> = try {
+        runBlocking(Dispatchers.IO) {
+            Database.blacklistedN(
+                listOf(
+                    BlacklistType.Song.name,
+                    BlacklistType.Video.name,
+                    BlacklistType.Folder.name
+                )
+            )
+        }
+    } catch (e: Exception) {
+        Timber.e("OnDeviceBlacklist error ${e.stackTraceToString()}")
+        emptyList()
     }
 
-    fun checkIf(path: String): Boolean {
-        if (paths.isEmpty()) return false
-        //Timber.d("OnDeviceBlacklist paths ${paths.map { it.path }} contains path $path")
-        return paths.any { path.startsWith(it.path) }
-    }
+    /** Path abilitati (mantenuto per compatibilità con i controlli esistenti). */
+    val paths: List<String>
+        get() = entries.map { it.path }
+
+    fun checkIf(path: String): Boolean =
+        entries.any { isBlacklistedPath(it.type, it.path, path) }
 }

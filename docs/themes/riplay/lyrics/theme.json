@@ -1,0 +1,24 @@
+{
+  "id": "riplay.lyrics",
+  "name": "Lyrics Focus",
+  "author": "RiPlay",
+  "author_url": "https://github.com/fast4x/RiPlay",
+  "description": "Tema scuro con i testi al centro: artwork discreto e coda in evidenza.",
+  "version": "1.0.3",
+  "tags": ["lyrics", "dark", "karaoke"],
+  "image_url": "https://fast4x.github.io/RiPlay/themes/images/lyrics.png?v=2",
+  "settings": {
+    "colorPaletteName": "PureBlack",
+    "colorPaletteMode": "PitchBlack",
+    "playerBackgroundColors": "ThemeColorGradient",
+    "blackgradient": true,
+    "bottomGradient": false,
+    "transparentBar": false,
+    "playerTimelineType": "ThinBar",
+    "showLyricsThumbnail": true,
+    "showBackgroundLyrics": true,
+    "showNextSongsInPlayer": true,
+    "showSecondLine": true,
+    "showTopActionsBar": true
+  }
+}
