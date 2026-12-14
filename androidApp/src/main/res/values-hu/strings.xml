@@ -1908,6 +1908,7 @@
     <string name="voice_hands_free_stopped">A hangvezérlés leállt. Ellenőrizd a mikrofont, és próbáld újra</string>
     <string name="voice_unavailable">Ezen az eszközön nem érhető el beszédfelismerés</string>
     <string name="voice_nothing_heard">Nem értettem parancsot, próbáld újra</string>
+    <string name="voice_network_error">A beszédfelismerés nem érte el a szerverét, próbáld újra</string>
     <string name="voice_recognition_error">Hiba a beszédfelismerésben (hibakód: %1$d)</string>
     <string name="app_language_system_country">Rendszer szerinti ország</string>
     <string name="app_language_country">Ország</string>
