@@ -562,6 +562,11 @@ fun UnifiedPlayer(
                     android.speech.SpeechRecognizer.ERROR_NO_MATCH,
                     android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                         context.resources.getString(R.string.voice_nothing_heard)
+                    android.speech.SpeechRecognizer.ERROR_NETWORK,
+                    android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    android.speech.SpeechRecognizer.ERROR_SERVER,
+                    android.speech.SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                        context.resources.getString(R.string.voice_network_error)
                     else -> context.resources.getString(R.string.voice_recognition_error, errorCode)
                 },
                 type = PopupType.Warning,

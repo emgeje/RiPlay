@@ -1912,6 +1912,7 @@
     <string name="voice_hands_free_stopped">Voice control stopped. Check the microphone and try again</string>
     <string name="voice_unavailable">Speech recognition is not available on this device</string>
     <string name="voice_nothing_heard">I didn\'t catch a command, please try again</string>
+    <string name="voice_network_error">Speech recognition could not reach its server, please try again</string>
     <string name="voice_recognition_error">Speech recognition failed (error %1$d)</string>
     <string name="app_language_system_country">System Country</string>
     <string name="app_language_country">Country</string>

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -188,6 +189,17 @@ class VoiceCommandController internal constructor(
      * problem. From then on only the plain request is sent.
      */
     private var plainRequests = false
+
+    /**
+     * After a network-class error the on-device recognizer (Android 12+, the
+     * kind Gboard voice typing uses) is tried: the server recognizer kept
+     * failing on long sentences, only every third or fourth attempt worked.
+     * Any other failure of the on-device recognizer (language not supported,
+     * model missing...) turns it off for good and the default one is used.
+     */
+    private var useOnDevice = false
+    private var onDeviceFailed = false
+    private var lastRecognizerOnDevice = false
     private val speechStartDetector = SpeechStartDetector(context)
 
     private var session: ListenSession? = null
@@ -576,6 +588,20 @@ class VoiceCommandController internal constructor(
 
     private suspend fun createRecognizer(): SpeechRecognizer? =
         withContext(Dispatchers.Main.immediate) {
+            if (useOnDevice && !onDeviceFailed &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            ) {
+                val onDevice = runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }
+                    .onFailure { Timber.w(it, "VoiceCommandController could not create on-device recognizer") }
+                    .getOrNull()
+                if (onDevice != null) {
+                    lastRecognizerOnDevice = true
+                    return@withContext onDevice
+                }
+                onDeviceFailed = true
+            }
+            lastRecognizerOnDevice = false
             runCatching { SpeechRecognizer.createSpeechRecognizer(context) }
                 .onFailure { Timber.e(it, "VoiceCommandController could not create recognizer") }
                 .getOrNull()
@@ -588,6 +614,7 @@ class VoiceCommandController internal constructor(
         withContext(Dispatchers.Main.immediate) {
             suspendCancellableCoroutine { continuation ->
                 val listenSession = ListenSession(recognizer, continuation)
+                val sessionOnDevice = lastRecognizerOnDevice
                 recognizer.setRecognitionListener(
                     object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
@@ -604,12 +631,16 @@ class VoiceCommandController internal constructor(
 
                         override fun onError(error: Int) {
                             Timber.d("VoiceCommandController recognizer error %s", error)
-                            if (error == SpeechRecognizer.ERROR_NETWORK ||
-                                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
-                                error == SpeechRecognizer.ERROR_SERVER ||
-                                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
-                            ) {
+                            val silence = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                            if (sessionOnDevice) {
+                                if (!silence) {
+                                    Timber.w("VoiceCommandController on-device recognizer failed (%s), not using it again", error)
+                                    onDeviceFailed = true
+                                }
+                            } else if (isNetworkError(error)) {
                                 plainRequests = true
+                                useOnDevice = true
                             }
                             finishSession(listenSession, emptyList(), errorOutcome(error), error)
                         }
@@ -691,6 +722,12 @@ class VoiceCommandController internal constructor(
             ?.distinct()
             ?.take(5)
             ?: emptyList()
+
+    private fun isNetworkError(error: Int): Boolean =
+        error == SpeechRecognizer.ERROR_NETWORK ||
+            error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+            error == SpeechRecognizer.ERROR_SERVER ||
+            error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
 
     private fun errorOutcome(error: Int): ListenOutcome = when (error) {
         SpeechRecognizer.ERROR_NO_MATCH,
