@@ -1907,6 +1907,8 @@
     <string name="voice_playlist_empty">A(z) „%1$s” lejátszási lista üres</string>
     <string name="voice_hands_free_stopped">A hangvezérlés leállt. Ellenőrizd a mikrofont, és próbáld újra</string>
     <string name="voice_unavailable">Ezen az eszközön nem érhető el beszédfelismerés</string>
+    <string name="voice_nothing_heard">Nem értettem parancsot, próbáld újra</string>
+    <string name="voice_recognition_error">Hiba a beszédfelismerésben (hibakód: %1$d)</string>
     <string name="app_language_system_country">Rendszer szerinti ország</string>
     <string name="app_language_country">Ország</string>
     <string name="seek_to_tap_info_enable_buttons_to_seek_forward_or_backward">Gombok engedélyezése az előre- és visszatekeréshez</string>
