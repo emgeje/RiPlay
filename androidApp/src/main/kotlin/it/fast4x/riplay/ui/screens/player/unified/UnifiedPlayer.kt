@@ -555,6 +555,19 @@ fun UnifiedPlayer(
                 context = context
             )
         }
+        voiceCommandController.onNothingRecognized = { errorCode ->
+            SmartMessage(
+                message = when (errorCode) {
+                    null,
+                    android.speech.SpeechRecognizer.ERROR_NO_MATCH,
+                    android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                        context.resources.getString(R.string.voice_nothing_heard)
+                    else -> context.resources.getString(R.string.voice_recognition_error, errorCode)
+                },
+                type = PopupType.Warning,
+                context = context
+            )
+        }
         voiceCommandController.onRecognitionUnavailable = {
             SmartMessage(
                 message = context.resources.getString(R.string.voice_unavailable),

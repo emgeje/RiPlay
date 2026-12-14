@@ -151,6 +151,14 @@ class VoiceCommandController internal constructor(
     internal var requestPermission: (() -> Unit)? = null
     internal var onHandsFreeAborted: (() -> Unit)? = null
     internal var onRecognitionUnavailable: (() -> Unit)? = null
+
+    /**
+     * A button-started session ended without a transcript. Without this the
+     * button simply went dark and the user could not tell whether the command
+     * was not heard, cut off or rejected by the recognizer. [errorCode] is the
+     * [SpeechRecognizer] error, null when nothing was said before the timeout.
+     */
+    internal var onNothingRecognized: ((errorCode: Int?) -> Unit)? = null
     internal var isPlaybackRunning: () -> Boolean = { false }
 
     /**
@@ -184,6 +192,8 @@ class VoiceCommandController internal constructor(
     private data class ListenResult(
         val hypotheses: List<String>,
         val outcome: ListenOutcome,
+        /** The [SpeechRecognizer] error code when the recognizer reported one. */
+        val errorCode: Int? = null,
     )
 
     private class ListenSession(
@@ -210,12 +220,16 @@ class VoiceCommandController internal constructor(
             var shouldResume = isPlaybackRunning()
             var paused = false
             val result = listenOnce(SINGLE_SHOT_TIMEOUT_MS, briefSilenceHints = shouldResume)
-            result.hypotheses.firstOrNull()?.let { transcript ->
+            val transcript = result.hypotheses.firstOrNull()
+            if (transcript != null) {
                 if (VoiceCommandParser.parse(transcript) == VoiceCommand.Pause) {
                     shouldResume = false
                     paused = true
                 }
                 runCommand(transcript, handsFree = false)
+            } else if (result.outcome == ListenOutcome.Silence || result.outcome == ListenOutcome.Error) {
+                Timber.d("VoiceCommandController nothing recognized (error=%s)", result.errorCode)
+                runCatching { onNothingRecognized?.invoke(result.errorCode) }
             }
             resumePlaybackIfNeeded(shouldResume)
             if (paused) holdPauseAfterCommand()
@@ -572,7 +586,8 @@ class VoiceCommandController internal constructor(
                         override fun onEndOfSpeech() = Unit
 
                         override fun onError(error: Int) {
-                            finishSession(listenSession, emptyList(), errorOutcome(error))
+                            Timber.d("VoiceCommandController recognizer error %s", error)
+                            finishSession(listenSession, emptyList(), errorOutcome(error), error)
                         }
 
                         override fun onResults(results: Bundle?) {
@@ -611,12 +626,13 @@ class VoiceCommandController internal constructor(
         target: ListenSession,
         hypotheses: List<String>,
         outcome: ListenOutcome,
+        errorCode: Int? = null,
     ) {
         runOnMain {
             if (session !== target) return@runOnMain
             cleanupSession(target, cancel = false)
             if (target.continuation.isActive) {
-                target.continuation.resume(ListenResult(hypotheses, outcome))
+                target.continuation.resume(ListenResult(hypotheses, outcome, errorCode))
             }
         }
     }

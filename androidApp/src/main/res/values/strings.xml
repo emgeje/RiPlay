@@ -1911,6 +1911,8 @@
     <string name="voice_playlist_empty">The playlist \"%1$s\" is empty</string>
     <string name="voice_hands_free_stopped">Voice control stopped. Check the microphone and try again</string>
     <string name="voice_unavailable">Speech recognition is not available on this device</string>
+    <string name="voice_nothing_heard">I didn\'t catch a command, please try again</string>
+    <string name="voice_recognition_error">Speech recognition failed (error %1$d)</string>
     <string name="app_language_system_country">System Country</string>
     <string name="app_language_country">Country</string>
     <string name="seek_to_tap_info_enable_buttons_to_seek_forward_or_backward">Enable buttons to seek forward or backward</string>
