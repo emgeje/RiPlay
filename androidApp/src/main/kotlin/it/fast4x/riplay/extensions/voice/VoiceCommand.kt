@@ -238,7 +238,7 @@ object VoiceCommandParser {
     )
 
     private val huResume = Regex(
-        "^(?:folytatas|folytasd(?: a (?:zenet|dalt|lejatszast))?|folytassuk|lejatszas|inditas|inditsd el|mehet|zene|jatszd(?: le)?|jatssz(?: valamit| zenet| egy kis zenet)?)$"
+        "^(?:folytatas|folytasd(?: a (?:zenet|dalt|lejatszast))?|folytassuk|lejatszas|inditas|inditsd el|mehet|zene|(?:jatszd(?: le)?|jatssz)(?: valamit| zenet| egy kis zenet| zenet valamit)?)$"
     )
 
     private val huNext = Regex(
@@ -419,9 +419,12 @@ object VoiceCommandParser {
             // "jaszd", "jacd"...; map the spellings to the one the patterns use.
             .replace(huPlayImperative, "jatszd")
             .replace(huPlayImperativeShort, "jatssz")
+            // "jatssz le" is a common misspelling (and mishearing) of "jatszd le"
+            .replace(huPlayImperativeShortLe, "jatszd le")
 
     private val huPlayImperative = Regex("\\b(?:jaszd|jatsd|jaccd|jacd|jatszad|jatzd)\\b")
     private val huPlayImperativeShort = Regex("\\b(?:jassz|jacc|jatsz)\\b")
+    private val huPlayImperativeShortLe = Regex("\\bjatssz le\\b")
 
     private fun stripWakeWord(text: String): String {
         var result = text
