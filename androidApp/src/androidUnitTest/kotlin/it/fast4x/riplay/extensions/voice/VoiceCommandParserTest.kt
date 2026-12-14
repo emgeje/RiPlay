@@ -255,6 +255,16 @@ class VoiceCommandParserTest {
     }
 
     @Test
+    fun detectsBarePlayVerbs() {
+        assertTrue(VoiceCommandParser.isBarePlayVerb("Játszd le"))
+        assertTrue(VoiceCommandParser.isBarePlayVerb("Szia RiPlay, jászd le"))
+        assertTrue(VoiceCommandParser.isBarePlayVerb("play"))
+        assertFalse(VoiceCommandParser.isBarePlayVerb("Játszd le a Hello című dalt"))
+        assertFalse(VoiceCommandParser.isBarePlayVerb("következő"))
+        assertEquals(VoiceCommand.PlaySong("hello"), parse("Játszd le" + " " + "a Hello című dalt"))
+    }
+
+    @Test
     fun hungarianAccentsAreFoldedInNames() {
         assertEquals("Edzés", VoiceNameMatcher.bestMatch("edzes", listOf("Chill", "Edzés", "Buli")))
         assertEquals(1.0, VoiceNameMatcher.score("Előző nyár", "elozo nyar"))

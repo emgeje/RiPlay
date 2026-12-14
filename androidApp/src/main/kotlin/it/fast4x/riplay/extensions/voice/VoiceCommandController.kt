@@ -230,7 +230,15 @@ class VoiceCommandController internal constructor(
             var shouldResume = isPlaybackRunning()
             var paused = false
             val result = listenOnce(SINGLE_SHOT_TIMEOUT_MS, briefSilenceHints = shouldResume)
-            val transcript = result.hypotheses.firstOrNull()
+            var transcript = result.hypotheses.firstOrNull()
+            // "Játszd le ... a Hello című dalt": the recognizer often ends the
+            // session in the pause after the verb. A bare "play" while the song
+            // was playing cannot mean "resume", so listen for the rest.
+            if (transcript != null && shouldResume && VoiceCommandParser.isBarePlayVerb(transcript)) {
+                val rest = listenOnce(FOLLOW_UP_TIMEOUT_MS, briefSilenceHints = true)
+                    .hypotheses.firstOrNull()
+                if (rest != null) transcript = "$transcript $rest"
+            }
             if (transcript != null) {
                 if (VoiceCommandParser.parse(transcript) == VoiceCommand.Pause) {
                     shouldResume = false
@@ -765,10 +773,12 @@ class VoiceCommandController internal constructor(
         // the command is finished. When nothing plays the hints are omitted so
         // each session lasts longer and the microphone is re-opened less often.
         if (briefSilenceHints) {
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_000L)
+            // Long enough for the natural pause between "Játszd le" and the
+            // title, which 1 s / 0.7 s cut off.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                700L
+                1_200L
             )
         }
     }

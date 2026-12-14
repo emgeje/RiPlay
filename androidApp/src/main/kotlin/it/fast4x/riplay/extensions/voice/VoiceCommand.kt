@@ -321,6 +321,20 @@ object VoiceCommandParser {
         return HandsFreeSelection.Ignore
     }
 
+    private val barePlayVerbs = setOf(
+        "play", "play the song", "play the song called", "play song",
+        "jatszd", "jatszd le", "jatssz", "inditsd el", "tedd be", "hallgassuk meg"
+    )
+
+    /**
+     * True when the utterance is only a play verb ("Játszd le", "play"): the
+     * recognizer often closes the session in the short pause before the title,
+     * so the caller can keep listening for the rest of the sentence.
+     */
+    fun isBarePlayVerb(rawInput: String): Boolean =
+        stripPoliteness(stripWakeWord(normalize(rawInput)))
+            .replace(trailingPoliteness, "") in barePlayVerbs
+
     fun parse(rawInput: String): VoiceCommand {
         val text = stripPoliteness(stripWakeWord(normalize(rawInput)))
             .replace(trailingPoliteness, "")
