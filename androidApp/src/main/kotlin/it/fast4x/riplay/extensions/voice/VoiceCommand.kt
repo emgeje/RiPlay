@@ -70,11 +70,9 @@ object VoiceCommandLanguage {
         }
 
     fun biasingStrings(recognizerTag: String): List<String> = when (recognizerTag) {
-        HUNGARIAN -> listOf(
-            "RiPlay", "Szia RiPlay", "Szia",
-            "következő", "előző", "szünet", "folytasd", "újra",
-            "keverés", "ismétlés", "állj"
-        )
+        // Phrase biasing made the server reject longer Hungarian sentences
+        // with ERROR_NETWORK on a test device, so none is sent.
+        HUNGARIAN -> emptyList()
         else -> listOf(
             "RiPlay", "Hello RiPlay", "Hello",
             "next", "previous", "pause", "continue", "replay",

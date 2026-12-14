@@ -179,6 +179,15 @@ class VoiceCommandController internal constructor(
     internal var pausePlayback: (() -> Unit)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * Set after a network-class recognizer error. With the biasing strings and
+     * the silence hints, a long Hungarian sentence ("Játszd le a Hello című
+     * dalt") failed with ERROR_NETWORK every time while short commands worked;
+     * the search screen, which sends only the language, did not have the
+     * problem. From then on only the plain request is sent.
+     */
+    private var plainRequests = false
     private val speechStartDetector = SpeechStartDetector(context)
 
     private var session: ListenSession? = null
@@ -595,6 +604,13 @@ class VoiceCommandController internal constructor(
 
                         override fun onError(error: Int) {
                             Timber.d("VoiceCommandController recognizer error %s", error)
+                            if (error == SpeechRecognizer.ERROR_NETWORK ||
+                                error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
+                                error == SpeechRecognizer.ERROR_SERVER ||
+                                error == SpeechRecognizer.ERROR_SERVER_DISCONNECTED
+                            ) {
+                                plainRequests = true
+                            }
                             finishSession(listenSession, emptyList(), errorOutcome(error), error)
                         }
 
@@ -692,11 +708,14 @@ class VoiceCommandController internal constructor(
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+        // After a network error only the plain request the search screen uses
+        // is sent, see plainRequests.
+        if (plainRequests) return@apply
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        putStringArrayListExtra(
-            RecognizerIntent.EXTRA_BIASING_STRINGS,
-            ArrayList(VoiceCommandLanguage.biasingStrings(languageTag))
-        )
+        val biasing = VoiceCommandLanguage.biasingStrings(languageTag)
+        if (biasing.isNotEmpty()) {
+            putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(biasing))
+        }
         // While a song plays the recognizer holds the audio focus and the song
         // stays paused for the whole session: return the result promptly once
         // the command is finished. When nothing plays the hints are omitted so
