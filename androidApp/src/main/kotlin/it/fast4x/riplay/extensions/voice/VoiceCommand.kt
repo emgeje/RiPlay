@@ -403,6 +403,13 @@ object VoiceCommandParser {
             .replace(Regex("[^a-z0-9\\s]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
+            // "jatszd" is pronounced "jaccd", so recognizers also write it as
+            // "jaszd", "jacd"...; map the spellings to the one the patterns use.
+            .replace(huPlayImperative, "jatszd")
+            .replace(huPlayImperativeShort, "jatssz")
+
+    private val huPlayImperative = Regex("\\b(?:jaszd|jatsd|jaccd|jacd|jatszad|jatzd)\\b")
+    private val huPlayImperativeShort = Regex("\\b(?:jassz|jacc|jatsz)\\b")
 
     private fun stripWakeWord(text: String): String {
         var result = text

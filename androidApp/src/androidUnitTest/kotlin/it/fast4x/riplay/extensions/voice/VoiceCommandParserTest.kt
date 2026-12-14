@@ -234,6 +234,8 @@ class VoiceCommandParserTest {
     fun hungarianSongAndPlaylistCommands() {
         assertEquals(VoiceCommand.PlaySong("faded"), parse("Játszd le: Faded"))
         assertEquals(VoiceCommand.PlaySong("faded"), parse("játszd le a Faded című dalt"))
+        assertEquals(VoiceCommand.PlaySong("hello"), parse("jászd le a helló című dalt"))
+        assertEquals(VoiceCommand.PlaySong("hello"), parse("Jáccd le a Hello című dalt"))
         assertEquals(VoiceCommand.PlaySong("beyonce halo"), parse("tedd be Beyoncé Halo"))
         assertEquals(VoiceCommand.PlayPlaylist("edzes"), parse("Játszd le az Edzés listát"))
         assertEquals(VoiceCommand.PlayPlaylist("chill"), parse("játszd le a Chill nevű lejátszási listámat"))
